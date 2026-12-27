@@ -5,35 +5,57 @@ on:
     paths:
       - 'openspec/**'
       - 'scripts/openspec-sync.mjs'
+      - '.github/workflows/openspec-check.yml'
   push:
     branches: [main]
     paths:
       - 'openspec/**'
       - 'scripts/openspec-sync.mjs'
+      - '.github/workflows/openspec-check.yml'
+
+permissions:
+  contents: read
 
 jobs:
   check:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      # mintly-app is private, so reading it needs a token with read access to its contents.
+      # Secrets are not available to pull requests from forks.
+      CAN_READ_SIBLING: ${{ secrets.MINTLY_APP_READ_TOKEN != '' }}
     steps:
       - name: Checkout this repo (backend)
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           path: mywallet
+          persist-credentials: false
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+
+      - name: Validate the active specs
+        working-directory: mywallet
+        run: npx --yes @fission-ai/openspec@2.4.2 validate --changes --strict --no-interactive
 
       - name: Checkout sibling (frontend)
-        uses: actions/checkout@v4
+        if: env.CAN_READ_SIBLING == 'true'
+        uses: actions/checkout@v7
         with:
-          # TODO: replace <ORG> with the GitHub owner of the mintly-app repo.
-          repository: <ORG>/mintly-app
+          repository: ${{ github.repository_owner }}/mintly-app
+          token: ${{ secrets.MINTLY_APP_READ_TOKEN }}
           path: mintly-app
           ref: ${{ github.base_ref || 'main' }}
+          persist-credentials: false
 
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '20'
-
-      - name: openspec-sync check
+      - name: Compare with the sibling's specs
+        if: env.CAN_READ_SIBLING == 'true'
         working-directory: mywallet
         env:
           OPENSPEC_SIBLING: ${{ github.workspace }}/mintly-app
         run: node scripts/openspec-sync.mjs check
+
+      - name: Say that the comparison was skipped
+        if: env.CAN_READ_SIBLING != 'true'
+        run: echo "::warning title=Comparison skipped::The specs were not compared with mintly-app. Add the MINTLY_APP_READ_TOKEN secret to enable it."
