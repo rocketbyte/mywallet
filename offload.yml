@@ -1,0 +1,123 @@
+# Offload project manifest: how this project runs on a server.
+#
+# Created by "offload init" from what it detected. This file is yours: edit
+# it and commit it. Offload never changes it; run "offload detect" to compare
+# it with what Offload would detect today.
+#
+# Each service runs in one of three ways:
+#   script: a command run in a container from "image", with the project
+#           mounted at /workspace, so edits apply without rebuilding
+#   image:  a ready-made image, such as a database
+#   build:  an image built from a Dockerfile
+# Hooks (before_start, after_start, before_stop, after_stop) run commands on
+# the server, or on this computer with {local: <command>}.
+#
+# Lines marked TODO(offload) are guesses: check them.
+
+version: 1
+
+services:
+  # The API and the Temporal workers. Each loads the root .env itself (with
+  # dotenv), and the variables set here take precedence over it.
+  dev:
+    image: node:20-bookworm # the version the Dockerfiles use
+    install: npm install --no-audit --no-fund
+    install_watch:
+      - package.json
+      - package-lock.json
+      - packages/backend-apis/package.json
+      - packages/temporal-worker/package.json
+      - packages/temporal-workflows/package.json
+    env:
+      TEMPORAL_ADDRESS: temporal:7233
+      # .env names the cluster's namespace; the Temporal here only has "default".
+      TEMPORAL_NAMESPACE: default
+    depends_on: [temporal]
+    processes:
+      backend-apis:
+        command: npm run dev
+        working_dir: packages/backend-apis
+        env: {PORT: "3000"}
+        ports: ["3000"]
+        healthcheck: curl -fs http://localhost:3000/api/health
+        # Without mongodb or litellm running here, .env's URLs are used.
+        uses: &backing
+          mongodb:
+            MONGODB_URI: mongodb://admin:admin123@mongodb:27017/mywallet?authSource=admin
+          litellm:
+            LITELLM_BASE_URL: http://litellm:4000/v1
+            LITELLM_API_KEY: sk-mywallet-local
+      temporal-worker:
+        command: npm run dev
+        working_dir: packages/temporal-worker
+        uses: *backing
+      pipeline-worker:
+        command: npm run dev:pipeline
+        working_dir: packages/temporal-worker
+        uses: *backing
+      recurring-worker:
+        command: npm run dev:recurring
+        working_dir: packages/temporal-worker
+        uses: *backing
+
+  # Temporal's own database
+  postgresql:
+    image: postgres:15-alpine
+    env:
+      POSTGRES_DB: temporal
+      POSTGRES_USER: temporal
+      POSTGRES_PASSWORD: temporal
+    volumes: ["postgres-data:/var/lib/postgresql/data"]
+    healthcheck: pg_isready -U temporal
+
+  temporal:
+    image: temporalio/auto-setup:1.22.4
+    env:
+      DB: postgresql
+      DB_PORT: "5432"
+      POSTGRES_USER: temporal
+      POSTGRES_PWD: temporal
+      POSTGRES_SEEDS: postgresql
+    ports: ["7233"]
+    depends_on: [postgresql]
+    healthcheck:
+      test: tctl --address temporal:7233 workflow list
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+
+  temporal-ui:
+    image: temporalio/ui:2.21.3
+    env:
+      TEMPORAL_ADDRESS: temporal:7233
+      TEMPORAL_CORS_ORIGINS: http://localhost:3000
+    ports: ["8080"]
+    depends_on: [temporal]
+
+  mongodb:
+    image: mongo:7.0
+    env:
+      MONGO_INITDB_ROOT_USERNAME: admin
+      MONGO_INITDB_ROOT_PASSWORD: admin123
+      MONGO_INITDB_DATABASE: mywallet
+    ports: ["27017"]
+    volumes:
+      - mongo-data:/data/db
+      - ./scripts/mongo-init.js:/docker-entrypoint-initdb.d/init.js:ro
+    healthcheck: mongosh --quiet --eval "db.adminCommand('ping')"
+
+  litellm:
+    # TODO(offload): off because .env has no model provider keys (such as
+    # GROQ_API_KEY), so the apps use .env's LITELLM_BASE_URL. To run it here,
+    # add the keys to .env and remove this line.
+    enabled: false
+    image: ghcr.io/berriai/litellm:main-latest
+    command: --config /app/config.yaml --port 4000 --num_workers 1
+    env_file: [.env]
+    env:
+      LITELLM_MASTER_KEY: sk-mywallet-local
+      LITELLM_DATABASE_URL: ""
+      OLLAMA_BASE_URL: http://ollama.llm.svc.cluster.local:11434
+    ports: ["4000"]
+    volumes: ["./litellm-config.yaml:/app/config.yaml:ro"]
