@@ -19,3 +19,6 @@ jobs:
       # There is no lock file in the repository, so npm ci cannot run.
       - run: npm install --ignore-scripts --no-audit --no-fund
       - run: npm run lint
+        env:
+          # The type-aware rules load every package and need more than Node's default.
+          NODE_OPTIONS: --max-old-space-size=6144
