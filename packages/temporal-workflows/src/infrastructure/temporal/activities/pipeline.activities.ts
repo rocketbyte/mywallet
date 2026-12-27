@@ -27,6 +27,7 @@ import {
 import { PIPELINE_STEP_KEYS, DUPLICATE_LOOKBACK_MINUTES } from '../../../shared/constants';
 import { normalizeMerchant } from '../../../shared/normalize-merchant';
 import { findInheritedFixedExpense } from '../../../shared/fixed-expense';
+import { findCardLink } from '../../../shared/card-link';
 import { evaluateBudgetAlert } from '../../../shared/budget-alert';
 
 // ---------------------------------------------------------------------------
@@ -240,6 +241,12 @@ export function createPipelineActivities(container: DependencyContainer) {
           transactionDate: input.rawData.transactionDate,
         }));
 
+      const cardLink = await findCardLink(
+        input.userId,
+        input.rawData.accountLast4,
+        input.rawData.category ?? 'Other',
+      );
+
       const transaction = await transactionRepo.save({
         id: '',
         emailId: input.emailId,
@@ -258,6 +265,7 @@ export function createPipelineActivities(container: DependencyContainer) {
         category: input.rawData.category ?? 'Other',
         confidence: input.rawData.confidence,
         isFixedExpense,
+        ...cardLink,
         workflowId: input.workflowId,
         workflowRunId: input.workflowRunId,
         rawData: input.rawData

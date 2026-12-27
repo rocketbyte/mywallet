@@ -74,6 +74,8 @@ router.get('/', controller.getTransactions.bind(controller));
  *               source: { type: string, enum: [email, sms, manual, chat], default: manual }
  *               account: { type: string }
  *               note: { type: string }
+ *               creditCardId: { type: string, nullable: true, description: "One of the wallet's cards; any other id is a 400. Null removes the link and the payment mark." }
+ *               cardRole: { type: string, nullable: true, enum: [purchase, payment], default: purchase, description: A payment settles the card's debt and counts as neither income nor expense. Needs a card. }
  *               isIncome: { type: boolean, deprecated: true, description: Legacy; prefer transactionType. }
  *     responses:
  *       201:
@@ -94,6 +96,7 @@ router.post('/', controller.createTransaction.bind(controller));
  *       Returns the sum of credit transactions, sum of debit transactions,
  *       and the net balance (credits − debits) over the optional date
  *       range. With no dates supplied, aggregates across all transactions.
+ *       Card payments (`cardRole: payment`) are left out.
  *     tags: [Transactions]
  *     parameters:
  *       - in: query
@@ -282,6 +285,8 @@ router.get('/:id', controller.getTransactionById.bind(controller));
  *               transactionDate: { type: string, format: date-time }
  *               isFixedExpense: { type: boolean, description: Marks the transaction as a recurring fixed expense; the value is propagated to every transaction sharing the same category/amount/merchant. }
  *               isRecurrent: { type: boolean, description: Marks the transaction recurrent; it is re-created each month by the recurring-transactions job. Set on the target row only. }
+ *               creditCardId: { type: string, nullable: true, description: "One of the wallet's cards; any other id is a 400. Null removes the link and the payment mark." }
+ *               cardRole: { type: string, nullable: true, enum: [purchase, payment], default: purchase, description: A payment settles the card's debt and counts as neither income nor expense. Needs a card. }
  *     responses:
  *       200:
  *         description: Updated transaction.

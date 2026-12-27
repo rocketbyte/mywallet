@@ -1,5 +1,8 @@
 import { Schema, model, Document } from 'mongoose';
 
+export const CARD_ROLES = ['purchase', 'payment'] as const;
+export type CardRole = (typeof CARD_ROLES)[number];
+
 export interface TransactionInterface extends Document {
   userId: string;
 
@@ -44,6 +47,16 @@ export interface TransactionInterface extends Document {
    */
   isRecurrent: boolean;
 
+  /** The tenant's credit card this transaction belongs to. */
+  creditCardId?: string;
+
+  /**
+   * `payment` settles the card's debt, so it is neither income nor expense: every
+   * total excludes it with `NOT_CARD_PAYMENT`. Kept when the card is deleted, so
+   * an old payment never turns back into an expense.
+   */
+  cardRole?: CardRole;
+
   // Metadata (optional for manual transactions)
   rawEmailText?: string;
   extractedData?: Record<string, any>;
@@ -82,6 +95,8 @@ const TransactionSchema = new Schema<TransactionInterface>({
   note: { type: String },
   isFixedExpense: { type: Boolean, default: false },
   isRecurrent: { type: Boolean, default: false },
+  creditCardId: { type: String },
+  cardRole: { type: String, enum: CARD_ROLES },
 
   rawEmailText: { type: String },
   extractedData: { type: Schema.Types.Mixed },
@@ -113,6 +128,12 @@ TransactionSchema.index({ userId: 1, category: 1, amount: 1, merchant: 1 });
 // Supports the monthly recurring job's cross-tenant scan for the previous
 // month's recurrent rows (distinct users, then per-user paging).
 TransactionSchema.index({ isRecurrent: 1, transactionDate: 1, userId: 1 });
+
+// Supports a card's balance: its linked transactions since the last statement.
+TransactionSchema.index(
+  { userId: 1, creditCardId: 1, transactionDate: 1 },
+  { partialFilterExpression: { creditCardId: { $exists: true } } }
+);
 
 // Supports findRecentDuplicate — exact-match dedup query during pipeline storage.
 TransactionSchema.index(

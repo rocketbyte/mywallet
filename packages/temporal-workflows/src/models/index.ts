@@ -1,5 +1,16 @@
 export { User, UserInterface, AlertPreferences, ALERT_PREFERENCE_KEYS } from './user.model';
-export { Transaction, TransactionInterface } from './transaction.model';
+export {
+  Transaction,
+  TransactionInterface,
+  CardRole,
+  CARD_ROLES,
+} from './transaction.model';
+export {
+  CreditCard,
+  CreditCardInterface,
+  CardNetwork,
+  CARD_NETWORKS,
+} from './credit-card.model';
 export { EmailPattern, EmailPatternInterface } from './email-pattern.model';
 export { Budget, BudgetInterface } from './budget.model';
 export { Alert, AlertInterface } from './alert.model';

@@ -9,7 +9,7 @@
  */
 import { Transaction } from '../../../models/transaction.model';
 import { monthBudgetFigures } from '../../../shared/budget-limit';
-import { round2 } from '../../../shared/money';
+import { NOT_CARD_PAYMENT, round2 } from '../../../shared/money';
 import { TransactionAnalysis } from '../../../models/transaction-analysis.model';
 import { AnalysisToolInterface } from '../../../application/interfaces/analysis/financial-analyzer.interface';
 import { MONTHLY_MAX_DAILY_SUMMARIES } from '../../../shared/constants';
@@ -79,7 +79,7 @@ export function createMonthlyAnalysisTools(): AnalysisToolInterface[] {
         if (!ym) return { error: 'year and month (1-12) are required' };
         const { start, end } = monthRangeUTC(ym.year, ym.month);
         const rows = await Transaction.aggregate<{ _id: 'credit' | 'debit'; total: number }>([
-          { $match: { userId: scope.userId, transactionDate: { $gte: start, $lt: end } } },
+          { $match: { userId: scope.userId, ...NOT_CARD_PAYMENT, transactionDate: { $gte: start, $lt: end } } },
           { $group: { _id: '$transactionType', total: { $sum: '$amount' } } },
         ]);
         let income = 0;
@@ -112,6 +112,7 @@ export function createMonthlyAnalysisTools(): AnalysisToolInterface[] {
           {
             $match: {
               userId: scope.userId,
+              ...NOT_CARD_PAYMENT,
               transactionType: 'debit',
               transactionDate: { $gte: start, $lt: end },
             },

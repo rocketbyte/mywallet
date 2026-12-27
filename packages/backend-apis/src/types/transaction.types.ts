@@ -1,3 +1,5 @@
+import type { CardRole } from '../../../temporal-workflows/src/models/transaction.model';
+
 export interface TransactionDTO {
   id: string;
   userId: string;
@@ -14,6 +16,10 @@ export interface TransactionDTO {
   isFixedExpense: boolean;
   /** User-marked recurrent transaction, re-created monthly by the recurring job. */
   isRecurrent: boolean;
+  /** The credit card this transaction belongs to. */
+  creditCardId?: string;
+  /** `payment` settles the card's debt and is neither income nor expense. */
+  cardRole?: CardRole;
   aiConfidence?: number;
   createdAt: Date;
 }
@@ -144,6 +150,10 @@ export interface CreateTransactionInput {
   isFixedExpense?: boolean;
   /** Marks the transaction recurrent (re-created monthly by the recurring job). */
   isRecurrent?: boolean;
+  /** One of the tenant's cards; `null` removes the link and the payment mark. */
+  creditCardId?: string | null;
+  /** Defaults to `purchase` on a linked transaction. */
+  cardRole?: CardRole | null;
   /** @deprecated Use `transactionType`. Retained for backward compatibility. */
   isIncome?: boolean;
 }

@@ -67,7 +67,7 @@ export const CHAT_TOOLS: OpenAI.Chat.Completions.ChatCompletionTool[] = [
     function: {
       name: 'query_transactions',
       description:
-        'Search the user\'s transactions. Use this whenever the user asks about specific spending, merchants, recent activity, or anything that requires looking at concrete records. Resolve relative dates (e.g. "last week", "this month") to ISO YYYY-MM-DD before calling.',
+        'Search the user\'s transactions. Use this whenever the user asks about specific spending, merchants, recent activity, or anything that requires looking at concrete records. A result of type card_payment settles a credit card: it is neither income nor expense. Resolve relative dates (e.g. "last week", "this month") to ISO YYYY-MM-DD before calling.',
       parameters: {
         type: 'object',
         additionalProperties: false,
@@ -104,7 +104,7 @@ export const CHAT_TOOLS: OpenAI.Chat.Completions.ChatCompletionTool[] = [
     type: 'function',
     function: {
       name: 'get_budget',
-      description: 'Returns the user\'s current monthly budget limit (monthlyLimit), the amount spent so far this month, and the money left (remaining), which starts from this month\'s income when that is higher than the limit (balanceBasis). Null values mean no budget is set.',
+      description: 'Returns the user\'s current monthly budget limit (monthlyLimit), the amount spent so far this month, and the money left (remaining), which starts from this month\'s income when that is higher than the limit (balanceBasis) and also subtracts estimated card interest and penalties (cardCosts). Null values mean no budget is set.',
       parameters: { type: 'object', additionalProperties: false, properties: {} },
     },
   },

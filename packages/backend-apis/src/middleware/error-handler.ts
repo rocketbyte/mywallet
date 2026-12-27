@@ -5,6 +5,8 @@ import { logger } from '../utils/logger';
 interface HttpError extends Error {
   status?: number;
   statusCode?: number;
+  /** Set by the body parser. */
+  type?: string;
 }
 
 /**
@@ -21,9 +23,14 @@ export function errorHandler(
   res: Response,
   _next: NextFunction
 ) {
+  // The JSON parser quotes the body in its message, which may hold a secret or a
+  // card number. Neither the logs nor the response may repeat it.
+  const isBadJson = err.type === 'entity.parse.failed';
+  const message = isBadJson ? 'The request body is not valid JSON' : err.message;
+
   logger.error('Request error', {
-    error: err.message,
-    stack: err.stack,
+    error: message,
+    stack: isBadJson ? undefined : err.stack,
     path: req.path,
     method: req.method
   });
@@ -34,13 +41,13 @@ export function errorHandler(
     res.status(status).json({
       error: 'InternalServerError',
       // Surface the real message outside production to aid debugging.
-      message: config.isProduction ? 'Something went wrong' : err.message
+      message: config.isProduction ? 'Something went wrong' : message
     });
     return;
   }
 
   res.status(status).json({
     error: err.name && err.name !== 'Error' ? err.name : 'RequestError',
-    message: err.message
+    message
   });
 }

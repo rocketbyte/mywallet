@@ -24,7 +24,12 @@ export interface BudgetDTO {
   totalBudget: number | null;
   totalSpent: number;
   /**
-   * Money left = max(month's income, totalBudget) − totalSpent. May be negative
+   * Estimated card interest, penalties and loan interest of the month. Not in
+   * `totalSpent` or a category. Interest that can still be avoided is left out.
+   */
+  cardCosts: number;
+  /**
+   * Money left = max(month's income, totalBudget) − totalSpent − cardCosts. May be negative
    * when overspent. Null when budget values are hidden (it would reveal them).
    */
   balance: number | null;

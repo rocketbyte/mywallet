@@ -1,5 +1,5 @@
 import { Transaction, Tenant } from '../../../../temporal-workflows/src/models';
-import { monthTotals, round2 } from '../../../../temporal-workflows/src/shared/money';
+import { NOT_CARD_PAYMENT, monthTotals, round2 } from '../../../../temporal-workflows/src/shared/money';
 import { BudgetService } from '../budget.service';
 import { escapeRegex } from '../../utils/request.utils';
 import { utcDayRange } from '../../utils/date.utils';
@@ -16,8 +16,8 @@ export const TOOL_EXECUTORS: Record<string, ToolExecutor> = {
     if (range) query.transactionDate = range;
 
     if (typeof input.category === 'string' && input.category) query.category = input.category;
-    if (input.type === 'income') query.transactionType = 'credit';
-    if (input.type === 'expense') query.transactionType = 'debit';
+    if (input.type === 'income') Object.assign(query, NOT_CARD_PAYMENT, { transactionType: 'credit' });
+    if (input.type === 'expense') Object.assign(query, NOT_CARD_PAYMENT, { transactionType: 'debit' });
     if (typeof input.merchantContains === 'string' && input.merchantContains.trim()) {
       query.merchant = { $regex: escapeRegex(input.merchantContains.trim()), $options: 'i' };
     }
@@ -25,7 +25,7 @@ export const TOOL_EXECUTORS: Record<string, ToolExecutor> = {
     const docs = await Transaction.find(query)
       .sort({ transactionDate: -1 })
       .limit(limit)
-      .select('_id transactionDate merchant amount currency category transactionType bankName note')
+      .select('_id transactionDate merchant amount currency category transactionType cardRole bankName note')
       .lean();
 
     return {
@@ -37,7 +37,12 @@ export const TOOL_EXECUTORS: Record<string, ToolExecutor> = {
         amount: d.transactionType === 'credit' ? Math.abs(d.amount) : -Math.abs(d.amount),
         currency: d.currency,
         category: d.category,
-        type: d.transactionType === 'credit' ? 'income' : 'expense',
+        type:
+          d.cardRole === 'payment'
+            ? 'card_payment'
+            : d.transactionType === 'credit'
+            ? 'income'
+            : 'expense',
         bank: d.bankName,
         note: d.note,
       })),
@@ -57,7 +62,7 @@ export const TOOL_EXECUTORS: Record<string, ToolExecutor> = {
         : '$category';
 
     const rows = await Transaction.aggregate([
-      { $match: { userId, transactionDate: range } },
+      { $match: { userId, ...NOT_CARD_PAYMENT, transactionDate: range } },
       {
         $group: {
           _id: groupExpr,
@@ -112,6 +117,7 @@ export const TOOL_EXECUTORS: Record<string, ToolExecutor> = {
       currency: tenant?.currency ?? 'USD',
       monthlyLimit: budget?.totalBudget ?? null,
       spentThisMonth: spent,
+      cardCosts: budget?.cardCosts ?? null,
       remaining: budget?.balance ?? null,
       balanceBasis: budget?.balanceBasis ?? null,
       hasCustomBudget: !!budget,

@@ -43,7 +43,7 @@ import {
 } from '../../../shared/constants';
 import { resolveAnalysisLanguage } from '../../../shared/analysis-i18n';
 import { monthBudgetFigures } from '../../../shared/budget-limit';
-import { round2 } from '../../../shared/money';
+import { NOT_CARD_PAYMENT, round2 } from '../../../shared/money';
 import { resolveUserLanguage } from './analysis.activities';
 
 /** Current calendar year/month (month 1-based) in UTC. */
@@ -147,7 +147,7 @@ export function createMonthlyAnalysisActivities(container: DependencyContainer) 
 
       // Month totals via aggregation — numeric only, no model involvement.
       const totalRows = await Transaction.aggregate<{ _id: 'credit' | 'debit'; total: number }>([
-        { $match: { userId, transactionDate: { $gte: monthStart, $lt: monthEnd } } },
+        { $match: { userId, ...NOT_CARD_PAYMENT, transactionDate: { $gte: monthStart, $lt: monthEnd } } },
         { $group: { _id: '$transactionType', total: { $sum: '$amount' } } },
       ]);
       let income = 0;
@@ -160,7 +160,7 @@ export function createMonthlyAnalysisActivities(container: DependencyContainer) 
 
       // Balance = lifetime credits − lifetime debits for this user.
       const balanceRows = await Transaction.aggregate<{ _id: 'credit' | 'debit'; total: number }>([
-        { $match: { userId } },
+        { $match: { userId, ...NOT_CARD_PAYMENT } },
         { $group: { _id: '$transactionType', total: { $sum: '$amount' } } },
       ]);
       let credits = 0;

@@ -2,11 +2,13 @@ import { Budget, Transaction } from '../../../temporal-workflows/src/models';
 import type { BudgetInterface } from '../../../temporal-workflows/src/models/budget.model';
 import { budgetTotal, resolveEffectiveBudget } from '../../../temporal-workflows/src/shared/budget-limit';
 import {
+  NOT_CARD_PAYMENT,
   budgetBalance,
   monthRange,
   monthTotals,
   round2,
 } from '../../../temporal-workflows/src/shared/money';
+import { CreditCardService } from './credit-card.service';
 import { periodStart, periodEnd } from '../utils/date.utils';
 import type { BudgetDTO, UpsertBudgetInput } from '../types/budget.types';
 
@@ -31,7 +33,14 @@ async function getSpentByCategory(
   month: number,
 ): Promise<Record<string, CategorySpend>> {
   const rows = await Transaction.aggregate<{ _id: string; total: number; count: number }>([
-    { $match: { userId, transactionType: 'debit', transactionDate: monthRange(year, month) } },
+    {
+      $match: {
+        userId,
+        ...NOT_CARD_PAYMENT,
+        transactionType: 'debit',
+        transactionDate: monthRange(year, month),
+      },
+    },
     { $group: { _id: '$category', total: { $sum: '$amount' }, count: { $sum: 1 } } },
   ]);
   return Object.fromEntries(rows.map((r) => [r._id, { total: r.total, count: r.count }]));
@@ -46,6 +55,8 @@ interface EffectiveBudget {
 }
 
 export class BudgetService {
+  private cards = new CreditCardService();
+
   /**
    * Resolves the effective budget for `(year, month)`:
    * 1. the exact row for that month, else
@@ -68,13 +79,15 @@ export class BudgetService {
   /**
    * Builds the API DTO for a target month from a (possibly carried-forward)
    * source row. `spent`/`balance` are always computed for the target month.
-   * `balance` also counts the month's income (see `budgetBalance`).
+   * `balance` also counts the month's income (see `budgetBalance`) and the
+   * estimated card costs, which are not transactions and so not in `totalSpent`.
    */
   private async buildDTO(effective: EffectiveBudget): Promise<BudgetDTO> {
     const { doc, isCarriedForward, year, month } = effective;
-    const [spentByCategory, { income, expenses: totalSpent }] = await Promise.all([
+    const [spentByCategory, { income, expenses: totalSpent }, cardCosts] = await Promise.all([
       getSpentByCategory(doc.userId, year, month),
       monthTotals(doc.userId, year, month),
+      this.cards.getMonthCosts(doc.userId, year, month),
     ]);
 
     const categories = (doc.categories ?? []).map((c) => {
@@ -101,7 +114,8 @@ export class BudgetService {
       isCarriedForward,
       totalBudget,
       totalSpent,
-      ...budgetBalance(income, totalBudget, totalSpent),
+      cardCosts,
+      ...budgetBalance(income, totalBudget, totalSpent + cardCosts),
       limitAmount: totalBudget,
       locked: doc.locked ?? false,
       categories,

@@ -7,6 +7,7 @@
  */
 import { Transaction } from '../../../models/transaction.model';
 import { monthBudgetFigures } from '../../../shared/budget-limit';
+import { NOT_CARD_PAYMENT } from '../../../shared/money';
 import { TransactionAnalysis } from '../../../models/transaction-analysis.model';
 import { AnalysisToolInterface } from '../../../application/interfaces/analysis/financial-analyzer.interface';
 import { ANALYSIS_PRIOR_SUMMARIES } from '../../../shared/constants';
@@ -47,6 +48,7 @@ export function createDailyAnalysisTools(): AnalysisToolInterface[] {
         if (!range) return { error: 'date must be YYYY-MM-DD' };
         const rows = await Transaction.find({
           userId: scope.userId,
+          ...NOT_CARD_PAYMENT,
           transactionDate: { $gte: range.start, $lt: range.end },
         })
           .sort({ transactionDate: 1 })
@@ -80,6 +82,7 @@ export function createDailyAnalysisTools(): AnalysisToolInterface[] {
         if (!merchant) return { error: 'merchant is required' };
         const rows = await Transaction.find({
           userId: scope.userId,
+          ...NOT_CARD_PAYMENT,
           merchant: { $regex: `^${merchant.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, $options: 'i' },
         })
           .sort({ transactionDate: -1 })

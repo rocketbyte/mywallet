@@ -1,6 +1,6 @@
 import { Budget, BudgetInterface } from '../models/budget.model';
 import { Transaction } from '../models/transaction.model';
-import { monthRange, monthTotals, round2 } from './money';
+import { NOT_CARD_PAYMENT, monthRange, monthTotals, round2 } from './money';
 
 /**
  * Resolves the **effective** budget row for `(userId, year, month)` using the
@@ -64,6 +64,7 @@ export async function monthToDateCategorySpend(
       $match: {
         userId,
         category,
+        ...NOT_CARD_PAYMENT,
         transactionType: 'debit',
         transactionDate: monthRange(date.getFullYear(), date.getMonth() + 1),
       },

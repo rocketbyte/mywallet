@@ -5,6 +5,12 @@
  */
 import { Transaction } from '../models/transaction.model';
 
+/**
+ * Leaves out card payments. They settle a debt whose purchases already counted,
+ * so every income or expense total must match on this.
+ */
+export const NOT_CARD_PAYMENT = { cardRole: { $ne: 'payment' } } as const;
+
 export type BalanceBasis = 'income' | 'budget';
 
 export function round2(n: number): number {
@@ -19,14 +25,14 @@ export function monthRange(year: number, month: number): { $gte: Date; $lte: Dat
   };
 }
 
-/** Income (credits) and expenses (debits) of one calendar month. */
+/** Income (credits) and expenses (debits) of one calendar month, card payments left out. */
 export async function monthTotals(
   userId: string,
   year: number,
   month: number,
 ): Promise<{ income: number; expenses: number }> {
   const rows = await Transaction.aggregate<{ _id: 'credit' | 'debit'; total: number }>([
-    { $match: { userId, transactionDate: monthRange(year, month) } },
+    { $match: { userId, ...NOT_CARD_PAYMENT, transactionDate: monthRange(year, month) } },
     { $group: { _id: '$transactionType', total: { $sum: '$amount' } } },
   ]);
   const total = (type: 'credit' | 'debit') => round2(rows.find((r) => r._id === type)?.total ?? 0);

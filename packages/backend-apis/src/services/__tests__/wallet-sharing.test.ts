@@ -207,6 +207,7 @@ test('maskBudgetForMember nulls budget-derived values and adds progress', () => 
     periodStart: '2026-06-01', periodEnd: '2026-06-30',
     isCarriedForward: false,
     totalBudget: 1000, totalSpent: 400, balance: 600, balanceBasis: 'budget', limitAmount: 1000,
+    cardCosts: 0,
     locked: false,
     categories: [
       { category: 'Food', budget: 200, spent: 50, transactionCount: 3 },

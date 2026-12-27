@@ -2,6 +2,11 @@ export function padTwo(n: number): string {
   return n.toString().padStart(2, '0');
 }
 
+/** The calendar day of an instant in server local time, as `YYYY-MM-DD`. */
+export function localDay(date: Date): string {
+  return `${date.getFullYear()}-${padTwo(date.getMonth() + 1)}-${padTwo(date.getDate())}`;
+}
+
 export function formatWhen(date: Date): string {
   const diffMs = Date.now() - date.getTime();
   const minutes = Math.floor(diffMs / 60_000);

@@ -199,6 +199,7 @@ test('the chat budget tool returns the same figures as the budget endpoint', asy
     currency: 'EUR',
     monthlyLimit: dto.totalBudget,
     spentThisMonth: dto.totalSpent,
+    cardCosts: 0,
     remaining: 600,
     balanceBasis: 'budget',
     hasCustomBudget: true,

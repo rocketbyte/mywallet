@@ -119,6 +119,8 @@ export function createRecurringActivities() {
                 accountNumber: src.accountNumber,
                 isFixedExpense: src.isFixedExpense ?? false,
                 isRecurrent: true,
+                ...(src.creditCardId && { creditCardId: src.creditCardId }),
+                ...(src.cardRole && { cardRole: src.cardRole }),
                 source: 'recurring' as const,
                 processedAt: new Date(),
               },

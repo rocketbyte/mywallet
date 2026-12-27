@@ -1,10 +1,12 @@
 import { randomUUID } from 'crypto';
-import { Transaction } from '../../../temporal-workflows/src/models';
+import { isValidObjectId } from 'mongoose';
+import { CreditCard, Transaction } from '../../../temporal-workflows/src/models';
+import type { CardRole } from '../../../temporal-workflows/src/models';
 import { normalizeMerchant } from '../../../temporal-workflows/src/shared/normalize-merchant';
 import { SUPPORTED_TRANSACTION_CATEGORIES } from '../../../temporal-workflows/src/shared/categories';
 import { findInheritedFixedExpense } from '../../../temporal-workflows/src/shared/fixed-expense';
 import { evaluateBudgetAlert } from '../../../temporal-workflows/src/shared/budget-alert';
-import { monthRange, round2 } from '../../../temporal-workflows/src/shared/money';
+import { NOT_CARD_PAYMENT, monthRange, round2 } from '../../../temporal-workflows/src/shared/money';
 import { fixedExpenseWindowStart, utcDayRange } from '../utils/date.utils';
 import { escapeRegex } from '../utils/request.utils';
 import type {
@@ -108,6 +110,55 @@ export class FixedExpenseOnIncomeError extends Error {
   }
 }
 
+/** Thrown when a write links a card the tenant does not have. Maps to HTTP 400. */
+export class InvalidCardLinkError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'InvalidCardLinkError';
+  }
+}
+
+interface CardLinkFields {
+  creditCardId?: string;
+  cardRole?: CardRole;
+}
+
+/**
+ * The card fields a write leaves on a transaction that has `current`. Returns
+ * null when the write does not touch them.
+ */
+async function resolveCardLink(
+  userId: string,
+  input: Partial<CreateTransactionInput>,
+  current: CardLinkFields = {},
+): Promise<CardLinkFields | null> {
+  if (input.creditCardId === undefined && input.cardRole === undefined) return null;
+
+  const creditCardId =
+    input.creditCardId === undefined ? current.creditCardId : input.creditCardId;
+  if (creditCardId != null) {
+    if (creditCardId !== current.creditCardId) {
+      const owned =
+        isValidObjectId(creditCardId) && (await CreditCard.exists({ _id: creditCardId, userId }));
+      if (!owned) throw new InvalidCardLinkError('creditCardId is not one of your cards');
+    }
+    const cardRole = input.cardRole === undefined ? current.cardRole : input.cardRole;
+    return { creditCardId, cardRole: cardRole ?? 'purchase' };
+  }
+
+  // A payment whose card was deleted has a role but no card. It stays a payment
+  // until the role itself is changed.
+  const keepsRole =
+    !current.creditCardId &&
+    current.cardRole === 'payment' &&
+    (input.cardRole === undefined || input.cardRole === 'payment');
+  if (keepsRole) return null;
+  if (input.cardRole === 'payment') {
+    throw new InvalidCardLinkError('A card payment needs a creditCardId');
+  }
+  return {};
+}
+
 function toDTO(tx: any): TransactionDTO {
   return {
     id: tx._id.toString(),
@@ -124,6 +175,8 @@ function toDTO(tx: any): TransactionDTO {
     isIncome: tx.transactionType === 'credit',
     isFixedExpense: tx.isFixedExpense ?? false,
     isRecurrent: tx.isRecurrent ?? false,
+    creditCardId: tx.creditCardId,
+    cardRole: tx.cardRole,
     aiConfidence: tx.confidence,
     createdAt: tx.createdAt,
   };
@@ -189,6 +242,8 @@ export class TransactionService {
       (input.isFixedExpense === true ||
         (await findInheritedFixedExpense({ userId, category, amount, merchant, transactionDate })));
 
+    const cardLink = await resolveCardLink(userId, input);
+
     const doc = await Transaction.create({
       userId,
       // Synthetic id so the sparse-unique { userId, emailId } index gets a unique
@@ -208,6 +263,7 @@ export class TransactionService {
       note: input.note,
       isFixedExpense,
       isRecurrent: input.isRecurrent ?? false,
+      ...cardLink,
     });
 
     // Raise an over-budget alert if this manual debit pushed its category's
@@ -258,7 +314,16 @@ export class TransactionService {
     // Only this row: its siblings are still expenses.
     if (transactionType === 'credit') updates.isFixedExpense = false;
 
-    const doc = await Transaction.findOneAndUpdate({ _id: id, userId }, { $set: updates }, { new: true }).lean();
+    const operation: Record<string, any> = { $set: updates };
+    if (input.creditCardId !== undefined || input.cardRole !== undefined) {
+      const existing = await Transaction.findOne({ _id: id, userId }).lean();
+      if (!existing) return null;
+      const cardLink = await resolveCardLink(userId, input, existing);
+      if (cardLink?.creditCardId) Object.assign(updates, cardLink);
+      else if (cardLink) operation.$unset = { creditCardId: 1, cardRole: 1 };
+    }
+
+    const doc = await Transaction.findOneAndUpdate({ _id: id, userId }, operation, { new: true }).lean();
     if (!doc) return null;
 
     // A fixed expense is recurring, so the flag applies to the whole group: every
@@ -308,9 +373,10 @@ export class TransactionService {
    * Aggregates credit and debit totals for the user over an optional
    * date range. Net balance is `credits - debits`. Amounts in storage
    * are always non-negative; the sign is implied by `transactionType`.
+   * Card payments are left out of every figure, `count` included.
    */
   async getBalance(userId: string, filters: BalanceFilters): Promise<BalanceDTO> {
-    const match: Record<string, unknown> = { userId };
+    const match: Record<string, unknown> = { userId, ...NOT_CARD_PAYMENT };
     const dateRange = utcDayRange(filters.startDate, filters.endDate);
     if (dateRange) match.transactionDate = dateRange;
 
@@ -396,6 +462,7 @@ export class TransactionService {
       {
         $match: {
           userId,
+          ...NOT_CARD_PAYMENT,
           transactionType: 'debit',
           transactionDate: monthRange(now.getFullYear(), now.getMonth() + 1),
         },
@@ -436,6 +503,7 @@ export class TransactionService {
       {
         $match: {
           userId,
+          ...NOT_CARD_PAYMENT,
           transactionType: 'debit',
           isFixedExpense: true,
           transactionDate: { $gte: start, $lte: end },

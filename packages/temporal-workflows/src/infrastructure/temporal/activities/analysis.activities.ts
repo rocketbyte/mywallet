@@ -34,7 +34,7 @@ import {
 import { PIPELINE_STEP_KEYS, ANALYSIS_PRIOR_SUMMARIES } from '../../../shared/constants';
 import { resolveAnalysisLanguage } from '../../../shared/analysis-i18n';
 import { monthBudgetFigures } from '../../../shared/budget-limit';
-import { round2 } from '../../../shared/money';
+import { NOT_CARD_PAYMENT, round2 } from '../../../shared/money';
 
 /**
  * Tenant's preferred report language. userId is the User _id; an invalid id
@@ -125,6 +125,7 @@ export function createAnalysisActivities(container: DependencyContainer) {
 
       const transactionsDocs = await Transaction.find({
         userId,
+        ...NOT_CARD_PAYMENT,
         transactionDate: { $gte: dayStart, $lt: dayEnd },
       })
         .sort({ transactionDate: 1 })
@@ -150,7 +151,7 @@ export function createAnalysisActivities(container: DependencyContainer) {
 
       // Balance = lifetime credits − lifetime debits for this user.
       const balanceRows = await Transaction.aggregate<{ _id: 'credit' | 'debit'; total: number }>([
-        { $match: { userId } },
+        { $match: { userId, ...NOT_CARD_PAYMENT } },
         { $group: { _id: '$transactionType', total: { $sum: '$amount' } } },
       ]);
       let credits = 0;
