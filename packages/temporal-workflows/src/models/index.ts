@@ -1,3 +1,5 @@
+import type { Document, Types } from 'mongoose';
+
 export { User, UserInterface, AlertPreferences, ALERT_PREFERENCE_KEYS } from './user.model';
 export {
   Transaction,
@@ -45,3 +47,9 @@ export {
   MonthlyAnalysisInputs,
   MonthlyAnalysisModelMeta,
 } from './monthly-analysis.model';
+export { EmailLinkRequest, EmailLinkRequestInterface } from './email-link-request.model';
+export { GmailAccount, GmailAccountInterface } from './gmail-account.model';
+/** A row as a lean query returns it: its data, without the methods of a document. */
+export type Stored<T> = Omit<T, keyof Document> & { _id: Types.ObjectId };
+
+export { AiUsage, AiUsageInterface } from './ai-usage.model';

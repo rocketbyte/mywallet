@@ -1,126 +1,14 @@
 /**
- * API tests for credit cards, over the real routers and wallet middleware with
- * a fake signed-in user. "Today" is 15 June 2026.
+ * API tests for credit cards.
  *
  * Run with:
  *   npx tsx --test packages/backend-apis/src/controllers/__tests__/credit-card.api.test.ts
  */
-import 'reflect-metadata';
-import { after, before, beforeEach, mock, test } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import type { AddressInfo } from 'node:net';
-import type { Server } from 'node:http';
 
-import express from 'express';
-import mongoose from 'mongoose';
-import { MongoMemoryServer } from 'mongodb-memory-server';
-
-import budgetRoutes from '../../routes/budget.routes';
-import creditCardRoutes from '../../routes/credit-card.routes';
-import transactionRoutes from '../../routes/transaction.routes';
-import { TOOL_EXECUTORS } from '../../services/chat/chat.tools';
-import { walletContext } from '../../auth/wallet-context';
-import { loggableInput } from '../../utils/logger';
-import { errorHandler } from '../../middleware/error-handler';
-import {
-  Budget,
-  CreditCard,
-  Tenant,
-  TenantMembership,
-  Transaction,
-} from '../../../../temporal-workflows/src/models';
-
-const ALICE = String(new mongoose.Types.ObjectId());
-const BOB = String(new mongoose.Types.ObjectId());
-
-let mongod: MongoMemoryServer;
-let server: Server;
-let base: string;
-
-before(async () => {
-  mock.timers.enable({ apis: ['Date'], now: new Date(2026, 5, 15, 12) });
-  mongod = await MongoMemoryServer.create();
-  await mongoose.connect(mongod.getUri());
-
-  const app = express();
-  app.use(express.json());
-  app.use((req, _res, next) => {
-    const id = req.header('x-test-user')!;
-    req.user = { id, tenantId: `own-${id}`, dataOwnerId: id } as never;
-    next();
-  });
-  app.use(walletContext);
-  app.use('/credit-cards', creditCardRoutes);
-  app.use('/transactions', transactionRoutes);
-  app.use('/budgets', budgetRoutes);
-  app.use(errorHandler);
-  server = app.listen(0);
-  base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-});
-
-after(async () => {
-  server.close();
-  await mongoose.disconnect();
-  await mongod.stop();
-  mock.timers.reset();
-});
-
-beforeEach(async () => {
-  await Promise.all(
-    [Budget, CreditCard, Tenant, TenantMembership, Transaction].map((m) =>
-      (m as mongoose.Model<any>).deleteMany({}),
-    ),
-  );
-});
-
-async function call(
-  method: string,
-  path: string,
-  body?: unknown,
-  { user = ALICE, wallet }: { user?: string; wallet?: string } = {},
-): Promise<{ status: number; body: any }> {
-  const res = await fetch(base + path, {
-    method,
-    headers: {
-      'content-type': 'application/json',
-      'x-test-user': user,
-      ...(wallet && { 'x-wallet-id': wallet }),
-    },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
-  return { status: res.status, body: await res.json() };
-}
-
-/** Closed on 10 June with nothing owed; due 30 June. */
-const CARD = {
-  name: 'Everyday',
-  network: 'visa',
-  lastFour: '4242',
-  creditLimit: 10_000,
-  annualInterestRate: 60,
-  statementDay: 10,
-  paymentDueDay: 30,
-  statement: { closingDate: '2026-06-10', principal: 0, interestAndFees: 0 },
-};
-
-async function createCard(over: object = {}, user = ALICE): Promise<any> {
-  const res = await call('POST', '/credit-cards', { ...CARD, ...over }, { user });
-  assert.equal(res.status, 201, JSON.stringify(res.body));
-  return res.body.creditCard;
-}
-
-const TX = {
-  merchant: 'Shop',
-  amount: 100,
-  category: 'shopping',
-  transactionDate: new Date(2026, 5, 12, 12).toISOString(),
-};
-
-async function createTx(over: object = {}): Promise<any> {
-  const res = await call('POST', '/transactions', { ...TX, ...over });
-  assert.equal(res.status, 201, JSON.stringify(res.body));
-  return res.body.transaction;
-}
+import { CreditCard, Tenant, TenantMembership, Transaction } from '../../../../temporal-workflows/src/models';
+import { ALICE, api, BOB, call, CARD, createCard, TX, createTx } from './support/card-api';
 
 // ---------------------------------------------------------------------------
 // Cards
@@ -222,16 +110,8 @@ test('ordinary names with digits are accepted', async () => {
   }
 });
 
-test('sensitive data never reaches the request log or an error message', async () => {
-  const body = { name: '4111 1111 1111 1111', cvv: '123' };
-  assert.equal(loggableInput('/api/credit-cards', body), '[REDACTED]');
-  assert.equal(loggableInput('/api/Credit-Cards/abc', body), '[REDACTED]');
-  assert.deepEqual(
-    loggableInput('/api/transactions', { merchant: 'Shop', note: 'card 4111-1111-1111-1111' }),
-    { merchant: 'Shop', note: '[REDACTED]' },
-  );
-
-  const res = await fetch(`${base}/credit-cards`, {
+test('sensitive data never reaches an error message', async () => {
+  const res = await fetch(`${api.base}/credit-cards`, {
     method: 'POST',
     headers: { 'content-type': 'application/json', 'x-test-user': ALICE },
     body: `{"cvv":'123'}`,
@@ -241,7 +121,7 @@ test('sensitive data never reaches the request log or an error message', async (
 });
 
 test('a deeply nested body is a 400, not a crash', async () => {
-  const res = await fetch(`${base}/credit-cards`, {
+  const res = await fetch(`${api.base}/credit-cards`, {
     method: 'POST',
     headers: { 'content-type': 'application/json', 'x-test-user': ALICE },
     body: `{"name":${'['.repeat(20_000)}${']'.repeat(20_000)}}`,
@@ -270,7 +150,7 @@ test('a transaction with a full card number is rejected; a bank account is not',
   ]) {
     const res = await call('POST', '/transactions', { ...TX, ...extra });
     assert.equal(res.status, 400, JSON.stringify(extra));
-    assert.doesNotMatch(JSON.stringify(loggableInput('/api/transactions', extra)), /4111|822463/);
+    assert.doesNotMatch(JSON.stringify(res.body), /4111|822463/);
   }
   assert.equal(await Transaction.countDocuments({}), 0);
 
@@ -357,169 +237,4 @@ test('the statement day only changes together with a matching statement', async 
   const res = await call('PATCH', path, { statementDay: 5, statement });
   assert.equal(res.status, 200);
   assert.equal(res.body.creditCard.status.statement.nextClosingDate, '2026-07-05');
-});
-
-// ---------------------------------------------------------------------------
-// Linked transactions
-// ---------------------------------------------------------------------------
-
-test("linking to another tenant's card, or an unknown one, is a 400 and stores nothing", async () => {
-  const bobs = await createCard({}, BOB);
-  for (const creditCardId of [bobs.id, String(new mongoose.Types.ObjectId()), 'nope', '', { $ne: 1 }, 7]) {
-    const label = JSON.stringify(creditCardId);
-    assert.equal((await call('POST', '/transactions', { ...TX, creditCardId })).status, 400, label);
-  }
-  assert.equal((await call('POST', '/transactions', { ...TX, cardRole: 'payment' })).status, 400);
-  assert.equal((await call('POST', '/transactions', { ...TX, cardRole: 'gift' })).status, 400);
-  assert.equal(await Transaction.countDocuments({}), 0);
-
-  const tx = await createTx();
-  assert.equal((await call('PATCH', `/transactions/${tx.id}`, { creditCardId: bobs.id })).status, 400);
-  assert.equal((await Transaction.findById(tx.id).lean())!.creditCardId, undefined);
-});
-
-test('buying and then paying counts the expense once, and both stay in the list', async () => {
-  await Budget.create({
-    userId: ALICE,
-    year: 2026,
-    month: 6,
-    totalBudget: 1_000,
-    categories: [{ category: 'shopping', budgetAmount: 500 }],
-  });
-  const card = await createCard();
-  await createTx({ creditCardId: card.id });
-  await createTx({ creditCardId: card.id, cardRole: 'payment', isFixedExpense: true });
-  await createTx({ creditCardId: card.id, cardRole: 'payment', amount: 10 });
-  // Some banks report the same payment as money entering the card.
-  await createTx({ creditCardId: card.id, cardRole: 'payment', transactionType: 'credit', amount: 5 });
-
-  const balance = (await call('GET', '/transactions/balance')).body;
-  assert.equal(balance.debits, 100);
-  assert.equal(balance.credits, 0);
-  assert.equal(balance.variableExpenses, 100);
-  assert.deepEqual(balance.byCategory, [{ category: 'shopping', spent: 100 }]);
-
-  const { budget } = (await call('GET', '/budgets/current')).body;
-  assert.equal(budget.totalSpent, 100);
-  assert.equal(budget.balance, 900);
-  assert.equal(budget.categories[0].spent, 100);
-  assert.equal(budget.categories[0].transactionCount, 1);
-
-  assert.equal((await call('GET', '/transactions/fixed-expenses')).body.total, 0);
-  const pace = (await call('GET', '/transactions/spending-pace')).body;
-  assert.equal(pace.dailyAverage, 6.67);
-  assert.equal(pace.reservedForFixed, 0);
-
-  const { transactions } = (await call('GET', '/transactions')).body;
-  assert.deepEqual(
-    transactions.map((t: any) => t.cardRole).sort(),
-    ['payment', 'payment', 'payment', 'purchase'],
-  );
-  const { status } = (await call('GET', `/credit-cards/${card.id}`)).body.creditCard;
-  assert.equal(status.balance.total, -15);
-});
-
-test('the assistant neither sums card payments nor calls them expenses', async () => {
-  const card = await createCard();
-  await createTx({ creditCardId: card.id });
-  await createTx({ creditCardId: card.id, cardRole: 'payment' });
-  await createTx({ creditCardId: card.id, cardRole: 'payment', transactionType: 'credit' });
-  const range = { startDate: '2026-06-01', endDate: '2026-06-30' };
-
-  const summary: any = await TOOL_EXECUTORS.get_spending_summary(ALICE, range);
-  assert.equal(summary.total.expense, 100);
-  const expenses: any = await TOOL_EXECUTORS.query_transactions(ALICE, { ...range, type: 'expense' });
-  assert.equal(expenses.count, 1);
-  const income: any = await TOOL_EXECUTORS.query_transactions(ALICE, { ...range, type: 'income' });
-  assert.equal(income.count, 0);
-  const all: any = await TOOL_EXECUTORS.query_transactions(ALICE, range);
-  assert.deepEqual(all.transactions.map((t: any) => t.type).sort(), ['card_payment', 'card_payment', 'expense']);
-});
-
-test('clearing the card also clears the payment mark; other edits keep both', async () => {
-  const card = await createCard();
-  const other = await createCard({ lastFour: '9999' });
-  const tx = await createTx({ creditCardId: card.id, cardRole: 'payment' });
-  const patch = async (body: object) => (await call('PATCH', `/transactions/${tx.id}`, body)).body.transaction;
-
-  const renamed = await patch({ note: 'June' });
-  assert.deepEqual([renamed.creditCardId, renamed.cardRole], [card.id, 'payment']);
-  const moved = await patch({ creditCardId: other.id });
-  assert.deepEqual([moved.creditCardId, moved.cardRole], [other.id, 'payment']);
-
-  const cleared = await patch({ creditCardId: null });
-  assert.deepEqual([cleared.creditCardId, cleared.cardRole], [undefined, undefined]);
-  assert.equal((await call('GET', '/transactions/balance')).body.debits, 100);
-});
-
-test('deleting a card keeps its old payments out of the expenses', async () => {
-  const card = await createCard();
-  const tx = await createTx({ creditCardId: card.id, cardRole: 'payment' });
-  await call('DELETE', `/credit-cards/${card.id}`);
-
-  // An app that sends the whole transaction back must not turn it into an expense.
-  const { body } = await call('PATCH', `/transactions/${tx.id}`, { note: 'x', creditCardId: null });
-  assert.deepEqual([body.transaction.creditCardId, body.transaction.cardRole], [undefined, 'payment']);
-  assert.equal((await call('GET', '/transactions/balance')).body.debits, 0);
-
-  await call('PATCH', `/transactions/${tx.id}`, { cardRole: 'purchase' });
-  assert.equal((await call('GET', '/transactions/balance')).body.debits, 100, 'only on request');
-});
-
-test('registering a card links what was stored before it', async () => {
-  const purchase = await createTx({ account: '****4242' });
-  const payment = await createTx({ account: '4242', category: 'transfer' });
-  const unrelated = await createTx({ account: '14243' });
-  const card = await createCard();
-
-  const read = async (id: string) => (await call('GET', `/transactions/${id}`)).body.transaction;
-  assert.deepEqual(
-    [(await read(purchase.id)).creditCardId, (await read(purchase.id)).cardRole],
-    [card.id, 'purchase'],
-  );
-  assert.equal((await read(payment.id)).cardRole, 'payment');
-  assert.equal((await read(unrelated.id)).creditCardId, undefined);
-
-  // A second card with the same digits makes them ambiguous.
-  const later = await createTx({ account: '4242' });
-  await createCard({ name: 'Twin' });
-  assert.equal((await read(later.id)).creditCardId, undefined);
-});
-
-// ---------------------------------------------------------------------------
-// Budget
-// ---------------------------------------------------------------------------
-
-test('card costs reduce the balance without counting as spending', async () => {
-  await Budget.create({
-    userId: ALICE,
-    year: 2026,
-    month: 6,
-    totalBudget: 1_000,
-    categories: [{ category: 'other', budgetAmount: 1_000 }],
-  });
-  const read = async () => (await call('GET', '/budgets/current')).body.budget;
-  assert.deepEqual([(await read()).cardCosts, (await read()).balance], [0, 1_000]);
-
-  await createCard({ statement: { closingDate: '2026-06-10', principal: 900, interestAndFees: 120 } });
-  await createCard({ statement: { closingDate: '2026-06-10', principal: 900, interestAndFees: 7 } }, BOB);
-  const budget = await read();
-  assert.equal(budget.cardCosts, 120);
-  assert.equal(budget.balance, 880);
-  assert.equal(budget.totalSpent, 0);
-  assert.equal(budget.categories[0].spent, 0);
-});
-
-test('interest that can still be avoided is not in the budget', async () => {
-  await Budget.create({ userId: ALICE, year: 2026, month: 6, totalBudget: 1_000, categories: [] });
-  // Closes again on 20 June. Due on the 16th: still avoidable. On the 14th: missed.
-  const statement = { closingDate: '2026-05-20', principal: 1_200, interestAndFees: 0 };
-  const card = await createCard({ statementDay: 20, paymentDueDay: 16, statement });
-  const costs = async () => (await call('GET', '/budgets/current')).body.budget.cardCosts;
-
-  assert.equal(await costs(), 0);
-  assert.equal(card.status.expectedCharges.interest, 60, 'shown on the card instead');
-
-  await call('PATCH', `/credit-cards/${card.id}`, { paymentDueDay: 14 });
-  assert.equal(await costs(), 60);
 });

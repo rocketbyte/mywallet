@@ -149,7 +149,6 @@ TEMPORAL_ADDRESS=localhost:7233
 MONGODB_URI=mongodb://admin:admin123@localhost:27017/mywallet?authSource=admin
 GMAIL_CLIENT_ID=your-client-id.apps.googleusercontent.com
 GMAIL_CLIENT_SECRET=your-client-secret
-GMAIL_REFRESH_TOKEN=your-refresh-token
 OPENAI_API_KEY=sk-your-openai-api-key
 ```
 
@@ -159,7 +158,7 @@ Follow the [Gmail OAuth Setup Guide](#gmail-oauth-setup) below to:
 1. Create a Google Cloud Project
 2. Enable Gmail API
 3. Create OAuth 2.0 credentials
-4. Generate a refresh token
+4. Set `TOKEN_ENCRYPTION_KEY` (`openssl rand -base64 32`); production requires it
 
 ### 4. Start Infrastructure with Docker Compose
 
@@ -265,23 +264,12 @@ curl http://localhost:3000/api/workflows/email-processing-1234567890
 6. Download the JSON file
 7. Copy `client_id` and `client_secret` to your `.env` file
 
-### Step 5: Generate Refresh Token
+### Step 5: Link a Mailbox
 
-```bash
-# Run the OAuth setup helper (requires implementation)
-npm run setup:gmail
-```
-
-This will:
-1. Open your browser for Google sign-in
-2. Request permissions for Gmail access
-3. Generate a refresh token
-4. Display the token in your terminal
-
-Copy the refresh token to your `.env` file:
-```env
-GMAIL_REFRESH_TOKEN=your-long-refresh-token-here
-```
+Each user links their own mailbox from the app: `POST /api/auth/connect` returns the
+Google address to open, and Google returns to `/api/auth/gmail/callback`. The link must be
+finished within 10 minutes, and works once. The credential is encrypted with
+`TOKEN_ENCRYPTION_KEY` and is never shown.
 
 ## API Endpoints
 
@@ -332,7 +320,7 @@ the last four digits: a full card number, verification code or PIN is rejected.
 
 **Link Gmail Account**
 ```
-POST /api/gmail/link
+POST /api/gmail/link        (x-admin-key header)
 
 Body:
 {
@@ -368,7 +356,8 @@ Response:
 
 **Unlink Gmail Account**
 ```
-DELETE /api/gmail/unlink/:userId
+DELETE /api/gmail/unlink/me              the caller's own mailbox
+DELETE /api/gmail/unlink/:userId         (x-admin-key header)
 ```
 
 **Webhook Endpoint (called by Google Pub/Sub)**
@@ -533,7 +522,7 @@ docker-compose logs
 
 **Authentication failed:**
 - Check credentials in `.env`
-- Regenerate refresh token
+- Link the mailbox again from the app
 - Verify Gmail API is enabled
 
 **No emails found:**
@@ -558,8 +547,12 @@ docker-compose logs
 ### Running Tests
 
 ```bash
-npm test
+npm run lint        # type-aware lint, also run on every pull request
+npm run test:unit   # unit and API tests, with a database in memory
+npm run eval:ai     # scores the configured AI model on invented data; calls the real gateway and costs its tokens
 ```
+
+After changing an index, compare it with the database: `npx tsx scripts/sync-indexes.ts --dry-run`.
 
 ### Building
 

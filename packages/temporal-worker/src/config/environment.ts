@@ -1,5 +1,6 @@
 import * as dotenv from 'dotenv';
 import * as path from 'path';
+import { assertEncryptionKeys } from '../../../temporal-workflows/src/infrastructure/security/credential-cipher';
 
 // Load environment variables from project root
 const envPath = path.resolve(process.cwd(), '../../.env');
@@ -23,16 +24,10 @@ export const config = {
     uri: process.env.MONGODB_URI || ''
   },
 
-  // Provider selection
-  providers: {
-    email: process.env.EMAIL_PROVIDER || 'gmail',  // 'gmail' | 'outlook'
-    db: process.env.DB_PROVIDER || 'mongodb'        // 'mongodb' | 'prisma'
-  },
-
+  // The Google OAuth application. Users link their own mailboxes through it.
   gmail: {
     clientId: process.env.GMAIL_CLIENT_ID || '',
-    clientSecret: process.env.GMAIL_CLIENT_SECRET || '',
-    refreshToken: process.env.GMAIL_REFRESH_TOKEN || ''
+    clientSecret: process.env.GMAIL_CLIENT_SECRET || ''
   },
 
   // LiteLLM proxy configuration.
@@ -50,29 +45,23 @@ export const config = {
   }
 };
 
-// Validate required environment variables
-export function validateConfig() {
-  const required: Array<{ key: string; value: string }> = [];
+/**
+ * Stops the worker when it could not do its job safely: without a database, or in
+ * production without the key that protects stored credentials. Settings of a single
+ * feature are only reported, so the others keep working.
+ */
+export function checkConfig(): void {
+  if (!config.mongodb.uri) throw new Error('Missing required setting: MONGODB_URI');
+  assertEncryptionKeys();
 
-  if (config.providers.email === 'gmail') {
-    required.push(
-      { key: 'GMAIL_CLIENT_ID', value: config.gmail.clientId },
-      { key: 'GMAIL_CLIENT_SECRET', value: config.gmail.clientSecret },
-      { key: 'GMAIL_REFRESH_TOKEN', value: config.gmail.refreshToken }
-    );
-  }
-
-  required.push(
-    { key: 'LITELLM_API_KEY', value: config.litellm.apiKey },
-    { key: 'LITELLM_BASE_URL', value: config.litellm.endpoint }
-  );
-
-  const missing = required.filter(r => !r.value);
-
+  const optional = {
+    GMAIL_CLIENT_ID: config.gmail.clientId,
+    GMAIL_CLIENT_SECRET: config.gmail.clientSecret,
+    LITELLM_API_KEY: config.litellm.apiKey,
+    LITELLM_BASE_URL: config.litellm.endpoint
+  };
+  const missing = Object.entries(optional).filter(([, value]) => !value).map(([name]) => name);
   if (missing.length > 0) {
-    console.warn('⚠️  Missing environment variables:', missing.map(m => m.key).join(', '));
-    console.warn('Worker will start but may fail when executing activities');
+    console.warn(`Missing settings, the features that need them will fail: ${missing.join(', ')}`);
   }
-
-  return missing.length === 0;
 }

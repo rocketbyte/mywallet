@@ -1,14 +1,24 @@
-export const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+import { z } from 'zod';
+import { emailAddress } from '../http/schemas';
 
-export interface ConnectInput {
-  email: string;
-  provider: string;
-}
+export const ConnectSchema = z.object({
+  email: emailAddress,
+  provider: z.string().trim().toLowerCase().min(1).max(20),
+});
+
+export const CallbackParams = z.object({ provider: z.string().min(1).max(20) });
+
+/** What the provider adds to the return address. Repeated parameters are refused. */
+export const CallbackQuery = z.object({
+  code: z.string().min(1).max(2048).optional(),
+  state: z.string().min(1).max(2048).optional(),
+  error: z.string().max(200).optional(),
+});
 
 export type UserRole = 'admin' | 'guest';
 
 /** UI languages the system supports. Extend here as new locales are added. */
-export const SUPPORTED_LANGUAGES = ['en', 'es'] as const;
+const SUPPORTED_LANGUAGES = ['en', 'es'] as const;
 export type Language = (typeof SUPPORTED_LANGUAGES)[number];
 
 export function isLanguage(value: unknown): value is Language {
@@ -16,7 +26,7 @@ export function isLanguage(value: unknown): value is Language {
 }
 
 /** UI color themes the system supports. */
-export const SUPPORTED_THEMES = ['light', 'dark'] as const;
+const SUPPORTED_THEMES = ['light', 'dark'] as const;
 export type Theme = (typeof SUPPORTED_THEMES)[number];
 
 export function isTheme(value: unknown): value is Theme {
@@ -28,6 +38,16 @@ export const ALERT_PREFERENCE_KEYS = [
   'overBudget', 'largeTransaction', 'lowBalance', 'weeklySummary',
 ] as const;
 export type AlertPreferenceKey = (typeof ALERT_PREFERENCE_KEYS)[number];
+
+const AlertPreferencesPatch = z
+  .object({
+    overBudget: z.boolean(),
+    largeTransaction: z.boolean(),
+    lowBalance: z.boolean(),
+    weeklySummary: z.boolean(),
+  } satisfies Record<AlertPreferenceKey, z.ZodBoolean>)
+  .partial();
+
 /** Fully-resolved preferences as returned to clients (every key present). */
 export type AlertPreferencesDTO = Record<AlertPreferenceKey, boolean>;
 
@@ -46,28 +66,18 @@ export function resolveAlertPreferences(
   return out;
 }
 
-/**
- * Validate a client-supplied partial `alertPreferences` patch: it must be a
- * plain object whose known keys are booleans. Returns the sanitized patch
- * (unknown keys dropped), or an `error` message when the shape is invalid.
- */
-export function parseAlertPreferencesPatch(
-  value: unknown,
-): { patch: Partial<Record<AlertPreferenceKey, boolean>> } | { error: string } {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-    return { error: 'alertPreferences must be an object' };
-  }
-  const patch: Partial<Record<AlertPreferenceKey, boolean>> = {};
-  for (const key of ALERT_PREFERENCE_KEYS) {
-    const v = (value as Record<string, unknown>)[key];
-    if (v === undefined) continue;
-    if (typeof v !== 'boolean') {
-      return { error: `alertPreferences.${key} must be a boolean` };
-    }
-    patch[key] = v;
-  }
-  return { patch };
-}
+/** Any subset of the preferences; what is left out keeps its stored value. */
+export const UpdateMeSchema = z
+  .object({
+    language: z.enum(SUPPORTED_LANGUAGES).optional(),
+    theme: z.enum(SUPPORTED_THEMES).optional(),
+    alertPreferences: AlertPreferencesPatch.optional(),
+  })
+  .refine((patch) => Object.values(patch).some((value) => value !== undefined), {
+    message: 'No updatable fields provided',
+  });
+
+export type UpdateMeInput = z.output<typeof UpdateMeSchema>;
 
 export interface MeDTO {
   id: string;

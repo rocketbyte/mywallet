@@ -88,7 +88,7 @@ export class MongoUserResolver implements UserResolverInterface {
       const created = await User.findOneAndUpdate(
         { authUid: profile.subject },
         { $set: set, $setOnInsert: { authUid: profile.subject } },
-        { upsert: true, new: true, setDefaultsOnInsert: true },
+        { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true },
       );
       if (!created) throw new Error(`User upsert failed for subject=${profile.subject}`);
       doc = created;
@@ -131,7 +131,7 @@ export class MongoUserResolver implements UserResolverInterface {
  * storing `User.email` and when looking a user up by email so identity linking
  * and membership invites compare on the same key.
  */
-export function normalizeEmail(email: string): string {
+function normalizeEmail(email: string): string {
   return email.trim().toLowerCase();
 }
 

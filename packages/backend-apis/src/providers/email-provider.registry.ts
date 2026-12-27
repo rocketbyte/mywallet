@@ -16,7 +16,7 @@ export class EmailProviderRegistry {
 
   get(type: string): EmailProviderInterface {
     const provider = this.providers.get(type as EmailProviderType);
-    if (!provider) throw new UnsupportedProviderError(type, this.supported());
+    if (!provider) throw new UnsupportedProviderError(this.supported());
     return provider;
   }
 

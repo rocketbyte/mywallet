@@ -7,8 +7,7 @@
  *                            balance, current-month budget snapshot, recent
  *                            prior short summaries, and the tenant's language.
  *   analyzeDailyContext    — delegates to the 'daily' analyzer strategy
- *                            (tool-driven AI call, localized output) producing
- *                            { summary, fullSummary, suggestions }.
+ *                            producing { summary, fullSummary, suggestions }.
  *   persistDailyAnalysis   — upsert one TransactionAnalysis row keyed by
  *                            (userId, analysisDate).
  *
@@ -16,14 +15,18 @@
  * context, intentionally bounded by ANALYSIS_PRIOR_SUMMARIES so prompt
  * tokens stay small.
  */
-import { Context } from '@temporalio/activity';
+import { createHash } from 'node:crypto';
+import { ApplicationFailure, Context } from '@temporalio/activity';
 import { DependencyContainer } from 'tsyringe';
 
 import { Transaction } from '../../../models/transaction.model';
 import { TransactionAnalysis } from '../../../models/transaction-analysis.model';
-import { Tenant } from '../../../models/tenant.model';
 import { User } from '../../../models/user.model';
-import { FinancialAnalyzerRegistry } from '../../../application/interfaces/analysis/financial-analyzer.interface';
+import { ModelUnavailableError } from '../../../application/analysis/generate-report';
+import {
+  AnalyzerRunOptions,
+  FinancialAnalyzerRegistry,
+} from '../../../application/interfaces/analysis/financial-analyzer.interface';
 import { PipelineStepRepositoryInterface } from '../../../application/interfaces/repositories/pipeline-step-repository.interface';
 import {
   DailyAnalysisAIResult,
@@ -32,9 +35,15 @@ import {
   PersistDailyAnalysisResult,
 } from '../../../shared/types';
 import { PIPELINE_STEP_KEYS, ANALYSIS_PRIOR_SUMMARIES } from '../../../shared/constants';
+import { findAnomalies } from '../../../shared/anomalies';
 import { resolveAnalysisLanguage } from '../../../shared/analysis-i18n';
 import { monthBudgetFigures } from '../../../shared/budget-limit';
-import { NOT_CARD_PAYMENT, round2 } from '../../../shared/money';
+import { addDays, daysBetween, daysRange, monthDays, monthOf, startOfDay, type Day } from '../../../shared/calendar';
+import { countable, lifetimeBalance, round2 } from '../../../shared/money';
+import { today, walletSettings, type WalletSettings } from '../../../shared/wallet-settings';
+
+/** Earlier charges of a merchant that say what it usually charges. */
+const MERCHANT_HISTORY = 50;
 
 /**
  * Tenant's preferred report language. userId is the User _id; an invalid id
@@ -49,49 +58,58 @@ export async function resolveUserLanguage(userId: string): Promise<'en' | 'es'> 
   }
 }
 
-const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+/** The requested day, or yesterday for a scheduled run and for anything that is not a day. */
+function resolveAnalysisDay(input: string | undefined, wallet: WalletSettings): Day {
+  const isDay = /^\d{4}-\d{2}-\d{2}$/.test(input ?? '') && !Number.isNaN(Date.parse(input!));
+  return isDay ? input! : addDays(today(wallet), -1);
+}
 
-/**
- * Returns YYYY-MM-DD for yesterday in UTC. Used as the default when no
- * explicit analysisDate is supplied (the recurring Schedule case).
- */
-function yesterdayUTC(): string {
-  const d = new Date();
-  d.setUTCDate(d.getUTCDate() - 1);
-  return d.toISOString().slice(0, 10);
+/** Reports are stored under their day at midnight UTC: a label, not an instant. */
+export function dayLabel(day: Day): Date {
+  return new Date(`${day}T00:00:00.000Z`);
 }
 
 /**
- * Coerces an incoming analysisDate to a valid YYYY-MM-DD. Falls back to
- * `yesterdayUTC()` when missing, malformed, or producing an Invalid Date.
- * Returning a guaranteed-valid string here keeps every downstream date
- * computation (`startOfUTCDay`, `daysRemainingInMonth`) safe even if a
- * Schedule was registered with a bad arg or a manual call sent garbage.
+ * Runs an analyzer with a heartbeat, so Temporal soon notices a dead worker. When the
+ * model failed twice, asking Temporal for another attempt would break the limit of two
+ * calls: the run is recorded as failed instead.
  */
-function resolveAnalysisDate(input: string | undefined): string {
-  if (typeof input === 'string' && ISO_DATE_RE.test(input)) {
-    const probe = new Date(`${input}T00:00:00.000Z`);
-    if (!Number.isNaN(probe.getTime())) return input;
+export async function runAnalyzer<T>(analyze: (options: AnalyzerRunOptions) => Promise<T>): Promise<T> {
+  const activity = Context.current();
+  activity.heartbeat('analyze-start');
+  const heartbeat = setInterval(() => activity.heartbeat('ai-call-in-progress'), 20_000);
+  try {
+    return await analyze({ heartbeat: () => activity.heartbeat('analyzing') });
+  } catch (error) {
+    if (error instanceof ModelUnavailableError) throw ApplicationFailure.nonRetryable(error.message, error.name);
+    throw error;
+  } finally {
+    clearInterval(heartbeat);
   }
-  return yesterdayUTC();
 }
 
-function startOfUTCDay(isoDate: string): Date {
-  return new Date(`${isoDate}T00:00:00.000Z`);
-}
-
-function nextUTCDay(isoDate: string): Date {
-  const d = startOfUTCDay(isoDate);
-  d.setUTCDate(d.getUTCDate() + 1);
-  return d;
-}
-
-function daysRemainingInMonth(referenceISODate: string): number {
-  const d = startOfUTCDay(referenceISODate);
-  const year = d.getUTCFullYear();
-  const month = d.getUTCMonth();
-  const lastDay = new Date(Date.UTC(year, month + 1, 0)).getUTCDate();
-  return lastDay - d.getUTCDate();
+/** What each merchant of the day charged before it, latest first. */
+async function merchantHistory(
+  wallet: WalletSettings,
+  charges: { merchant: string }[],
+  day: Day,
+): Promise<Map<string, number[]>> {
+  const merchants = [...new Set(charges.map(({ merchant }) => merchant))];
+  const amounts = await Promise.all(
+    merchants.map((merchant) =>
+      Transaction.find({
+        ...countable(wallet),
+        merchant,
+        transactionType: 'debit',
+        transactionDate: { $lt: startOfDay(day, wallet.timezone) },
+      })
+        .sort({ transactionDate: -1 })
+        .limit(MERCHANT_HISTORY)
+        .select('amount')
+        .lean(),
+    ),
+  );
+  return new Map(merchants.map((merchant, i) => [merchant, amounts[i].map(({ amount }) => amount)]));
 }
 
 export function createAnalysisActivities(container: DependencyContainer) {
@@ -115,26 +133,22 @@ export function createAnalysisActivities(container: DependencyContainer) {
       Context.current().heartbeat('aggregate-start');
 
       const { userId } = input;
-      const analysisDate = resolveAnalysisDate(input.analysisDate);
-      const dayStart = startOfUTCDay(analysisDate);
-      const dayEnd = nextUTCDay(analysisDate);
-
-      const tenant = await Tenant.findOne({ primaryUserId: userId }).lean();
-      const currency = tenant?.currency ?? 'USD';
+      const wallet = await walletSettings(userId);
+      const { currency } = wallet;
+      const analysisDate = resolveAnalysisDay(input.analysisDate, wallet);
       const language = await resolveUserLanguage(userId);
 
       const transactionsDocs = await Transaction.find({
-        userId,
-        ...NOT_CARD_PAYMENT,
-        transactionDate: { $gte: dayStart, $lt: dayEnd },
+        ...countable(wallet),
+        transactionDate: daysRange(analysisDate, analysisDate, wallet.timezone),
       })
         .sort({ transactionDate: 1 })
         .lean();
 
       let income = 0;
       let expenses = 0;
-      const transactions = transactionsDocs.map((t: any) => {
-        const amount = Math.abs(Number(t.amount) || 0);
+      const transactions = transactionsDocs.map((t) => {
+        const amount = Math.abs(t.amount);
         if (t.transactionType === 'credit') income += amount;
         else expenses += amount;
         return {
@@ -144,43 +158,31 @@ export function createAnalysisActivities(container: DependencyContainer) {
           currency: t.currency,
           transactionType: t.transactionType,
           category: t.category,
-          transactionDate: new Date(t.transactionDate).toISOString(),
+          transactionDate: t.transactionDate.toISOString(),
         };
       });
       const totals = { income: round2(income), expenses: round2(expenses), net: round2(income - expenses) };
 
-      // Balance = lifetime credits − lifetime debits for this user.
-      const balanceRows = await Transaction.aggregate<{ _id: 'credit' | 'debit'; total: number }>([
-        { $match: { userId, ...NOT_CARD_PAYMENT } },
-        { $group: { _id: '$transactionType', total: { $sum: '$amount' } } },
-      ]);
-      let credits = 0;
-      let debits = 0;
-      for (const row of balanceRows) {
-        if (row._id === 'credit') credits = row.total;
-        else if (row._id === 'debit') debits = row.total;
-      }
-      const balance = round2(credits - debits);
+      // Up to the end of the analyzed day, so a later run describes the same day.
+      const balance = await lifetimeBalance(wallet, analysisDate);
+      const anomalies = findAnomalies(transactions, await merchantHistory(wallet, transactions, analysisDate));
 
       // Current-month budget snapshot, as the budget screen shows it.
-      const figures = await monthBudgetFigures(
-        userId,
-        dayStart.getUTCFullYear(),
-        dayStart.getUTCMonth() + 1,
-      );
+      const { year, month } = monthOf(analysisDate);
+      const figures = await monthBudgetFigures(wallet, year, month);
       const budgetSnapshot = figures
-        ? { ...figures, daysRemainingInPeriod: daysRemainingInMonth(analysisDate) }
+        ? { ...figures, daysRemainingInPeriod: daysBetween(analysisDate, monthDays(year, month).last) }
         : null;
 
-      // Prior summaries, oldest-first.
-      const priorDocs = await TransactionAnalysis.find({ userId })
+      // The summaries of the days before this one, oldest-first.
+      const priorDocs = await TransactionAnalysis.find({ userId, analysisDate: { $lt: dayLabel(analysisDate) } })
         .sort({ analysisDate: -1 })
         .limit(ANALYSIS_PRIOR_SUMMARIES)
         .select({ summary: 1, analysisDate: 1 })
         .lean();
       const priorSummaries = priorDocs
-        .map((d: any) => d.summary)
-        .filter((s: string) => typeof s === 'string' && s.length > 0)
+        .map((d) => d.summary)
+        .filter(Boolean)
         .reverse();
 
       const step = await pipelineStepRepo.getActiveStep(PIPELINE_STEP_KEYS.ANALYZE_DAY);
@@ -195,36 +197,31 @@ export function createAnalysisActivities(container: DependencyContainer) {
         balance,
         budgetSnapshot,
         priorSummaries,
+        anomalies,
         promptVersion: step.version,
       };
     },
 
     /**
-     * Step 2: Delegate to the daily analyzer strategy.
-     *
-     * The activity owns the Temporal concerns (heartbeat cadence so a hung
-     * worker is detected via heartbeatTimeout); the analyzer owns prompting,
-     * the bounded tool loop, localization, and output validation. All tools
-     * are read-only, so a retried attempt restarts the loop safely.
+     * Step 2: the report, from the daily analyzer. A day whose inputs did not change
+     * since its last ready report keeps that report, without a model call.
      */
     async analyzeDailyContext(context: DailyAnalysisContext): Promise<DailyAnalysisAIResult> {
-      Context.current().heartbeat('analyze-start');
+      const sourceHash = createHash('sha256').update(JSON.stringify(context)).digest('hex');
+      const same = await TransactionAnalysis.findOne({
+        userId: context.userId,
+        analysisDate: dayLabel(context.analysisDate),
+        status: 'ready',
+        'modelMeta.sourceHash': sourceHash,
+      }).lean();
+      if (same) {
+        const { summary, fullSummary, suggestions, modelMeta } = same;
+        return { summary, fullSummary, suggestions, modelMeta };
+      }
 
       const analyzer = analyzerRegistry.get<DailyAnalysisContext, DailyAnalysisAIResult>('daily');
-
-      const heartbeat = setInterval(() => {
-        try { Context.current().heartbeat('ai-call-in-progress'); } catch {}
-      }, 20_000);
-
-      try {
-        return await analyzer.analyze(context, {
-          heartbeat: () => {
-            try { Context.current().heartbeat('tool-loop'); } catch {}
-          },
-        });
-      } finally {
-        clearInterval(heartbeat);
-      }
+      const report = await runAnalyzer((options) => analyzer.analyze(context, options));
+      return { ...report, modelMeta: { ...report.modelMeta, sourceHash } };
     },
 
     /**
@@ -239,7 +236,7 @@ export function createAnalysisActivities(container: DependencyContainer) {
     ): Promise<PersistDailyAnalysisResult> {
       Context.current().heartbeat('persist-start');
 
-      const analysisDate = startOfUTCDay(resolveAnalysisDate(input.analysisDate));
+      const analysisDate = dayLabel(input.analysisDate);
 
       const doc: Record<string, unknown> = {
         userId: input.userId,
@@ -268,7 +265,7 @@ export function createAnalysisActivities(container: DependencyContainer) {
       const result = await TransactionAnalysis.findOneAndUpdate(
         { userId: input.userId, analysisDate },
         { $set: doc },
-        { new: true, upsert: true, setDefaultsOnInsert: true }
+        { returnDocument: 'after', upsert: true, setDefaultsOnInsert: true }
       );
 
       return { analysisId: String(result._id) };

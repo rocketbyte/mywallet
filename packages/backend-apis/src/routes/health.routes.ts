@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { route } from '../http/route';
 import { getTemporalClient } from '../config/temporal-client';
 
 const router = Router();
@@ -14,7 +15,7 @@ const router = Router();
  *       200:
  *         description: Server is online.
  */
-router.get('/health', (req, res) => {
+route(router, 'get', '/health', { access: 'public' }, (_req, res) => {
   res.json({
     status: 'ok',
     timestamp: new Date().toISOString(),
@@ -35,20 +36,9 @@ router.get('/health', (req, res) => {
  *       503:
  *         description: One or more services are down.
  */
-router.get('/health/deep', async (req, res) => {
-  const checks: any = {
-    api: 'ok'
-  };
-
-  try {
-    await getTemporalClient();
-    checks.temporal = 'connected';
-  } catch (error) {
-    checks.temporal = 'disconnected';
-  }
-
-  const healthyStatus = ['ok', 'connected'];
-  const allHealthy = Object.values(checks).every(v => healthyStatus.includes(v as string));
+route(router, 'get', '/health/deep', { access: 'public' }, async (_req, res) => {
+  const allHealthy = await getTemporalClient().then(() => true, () => false);
+  const checks = { api: 'ok', temporal: allHealthy ? 'connected' : 'disconnected' };
 
   res.status(allHealthy ? 200 : 503).json({
     status: allHealthy ? 'ok' : 'degraded',

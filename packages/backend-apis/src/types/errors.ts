@@ -1,15 +1,19 @@
-export class BadRequestError extends Error {
-  readonly code = 'bad_request';
+import { ApiError } from '../http/errors';
+
+export class NotPrimaryUserError extends ApiError {
+  constructor(message: string) {
+    super(403, 'not_primary', message);
+  }
 }
 
-export class NotPrimaryUserError extends Error {
-  readonly code = 'not_primary';
+export class MemberNotFoundError extends ApiError {
+  constructor(message: string) {
+    super(404, 'member_not_found', message);
+  }
 }
 
-export class MemberNotFoundError extends Error {
-  readonly code = 'member_not_found';
-}
-
-export class CannotRemovePrimaryError extends Error {
-  readonly code = 'cannot_remove_primary';
+export class CannotRemovePrimaryError extends ApiError {
+  constructor(message: string) {
+    super(400, 'cannot_remove_primary', message);
+  }
 }

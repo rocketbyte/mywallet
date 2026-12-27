@@ -1,146 +1,83 @@
-import { Request, Response } from 'express';
+import type { Request, Response } from 'express';
+import type { z } from 'zod';
 import { getTemporalClient } from '../config/temporal-client';
+import { getDataOwnerId } from '../auth';
+import { ForbiddenError, NotFoundError } from '../http/errors';
+import { Email, WatchedSender } from '../../../temporal-workflows/src/models';
 import { PipelineStep } from '../../../temporal-workflows/src/models/pipeline-step.model';
 import { TASK_QUEUES, WORKFLOW_IDS } from '../../../temporal-workflows/src/shared/constants';
-import { logger } from '../utils/logger';
+import { senderMatchesWatchlist } from '../../../temporal-workflows/src/shared/sender-match';
+import type { PipelineStepSchema } from '../types/workflow.types';
 
-export async function listPipelineSteps(req: Request, res: Response): Promise<void> {
-  try {
-    const steps = await PipelineStep.find().sort({ order: 1 }).lean();
-    res.json({ steps });
-  } catch (err) {
-    logger.error('Failed to list pipeline steps', { err });
-    res.status(500).json({ error: 'Failed to list pipeline steps' });
-  }
+export async function listPipelineSteps(_req: Request, res: Response) {
+  res.json({ steps: await PipelineStep.find().sort({ order: 1 }).lean() });
 }
 
-export async function getPipelineStep(req: Request, res: Response): Promise<void> {
-  try {
-    const { stepKey } = req.params;
-    const step = await PipelineStep.findOne({ stepKey }).lean();
-
-    if (!step) {
-      res.status(404).json({ error: `Pipeline step not found: ${stepKey}` });
-      return;
-    }
-
-    res.json({ step });
-  } catch (err) {
-    logger.error('Failed to get pipeline step', { err });
-    res.status(500).json({ error: 'Failed to get pipeline step' });
-  }
+export async function getPipelineStep(
+  _req: Request,
+  res: Response,
+  { params }: { params: { stepKey: string } },
+) {
+  const step = await PipelineStep.findOne({ stepKey: params.stepKey }).lean();
+  if (!step) throw new NotFoundError('Pipeline step');
+  res.json({ step });
 }
 
-export async function upsertPipelineStep(req: Request, res: Response): Promise<void> {
-  try {
-    const { stepKey } = req.params;
-    const {
-      name,
-      description,
-      order,
-      systemPrompt,
-      userPromptTemplate,
-      model,
-      temperature,
-      maxTokens,
-      isActive
-    } = req.body;
+export async function upsertPipelineStep(
+  _req: Request,
+  res: Response,
+  { params, body }: { params: { stepKey: string }; body: z.output<typeof PipelineStepSchema> },
+) {
+  const step = await PipelineStep.findOneAndUpdate(
+    { stepKey: params.stepKey },
+    { $set: { ...body, stepKey: params.stepKey }, $inc: { version: 1 } },
+    { upsert: true, returnDocument: 'after', runValidators: true, setDefaultsOnInsert: true },
+  ).lean();
+  res.json({ step });
+}
 
-    if (!systemPrompt && !userPromptTemplate && !name) {
-      res.status(400).json({ error: 'At least one field must be provided for update' });
-      return;
-    }
+export async function runPipelineForEmail(
+  req: Request,
+  res: Response,
+  { params: { emailId } }: { params: { emailId: string } },
+) {
+  const userId = getDataOwnerId(req);
+  const email = await Email.findOne({ userId, emailId }).lean();
+  if (!email) throw new NotFoundError('Email');
 
-    const updateFields: Record<string, any> = {};
-    if (name) updateFields.name = name;
-    if (description) updateFields.description = description;
-    if (order) updateFields.order = order;
-    if (systemPrompt) updateFields.systemPrompt = systemPrompt;
-    if (userPromptTemplate) updateFields.userPromptTemplate = userPromptTemplate;
-    if (model) updateFields.model = model;
-    if (temperature) updateFields.temperature = temperature;
-    if (maxTokens) updateFields.maxTokens = maxTokens;
-    if (isActive) updateFields.isActive = isActive;
+  // Sender-watchlist invariant: the AI must never receive email from an
+  // unwatched sender, including via this manual trigger. To reprocess a
+  // skipped email, add its sender to the watchlist first (POST /senders).
+  const entries = await WatchedSender.find({ userId }).lean();
+  if (!senderMatchesWatchlist(email.from, entries)) {
+    throw new ForbiddenError(
+      'The sender of this email is not in your watchlist. Add it with POST /senders before reprocessing',
+      'SENDER_NOT_WATCHED',
+    );
+  }
 
-    const step = await PipelineStep.findOneAndUpdate(
-      { stepKey },
+  const client = await getTemporalClient();
+  const workflowId = `${WORKFLOW_IDS.PIPELINE_PREFIX}-${emailId}-manual`;
+  const handle = await client.workflow.start('transactionPipelineWorkflow', {
+    taskQueue: TASK_QUEUES.PIPELINE,
+    workflowId,
+    args: [
       {
-        $set: { ...updateFields, stepKey },
-        $inc: { version: 1 }
-      },
-      { upsert: true, new: true, runValidators: true, setDefaultsOnInsert: true }
-    ).lean();
-
-    res.json({ step });
-  } catch (err) {
-    logger.error('Failed to upsert pipeline step', { err });
-    res.status(500).json({ error: 'Failed to upsert pipeline step' });
-  }
-}
-
-export async function runPipelineForEmail(req: Request, res: Response): Promise<void> {
-  try {
-    const { emailId } = req.params;
-    const { userId } = req.body;
-
-    if (!userId) {
-      res.status(400).json({ error: 'userId is required in the request body' });
-      return;
-    }
-
-    const { transactionPipelineWorkflow } = await import(
-      '../../../temporal-workflows/src/workflows/transaction-pipeline.workflow'
-    );
-
-    const { Email } = await import('../../../temporal-workflows/src/models/email.model');
-    const email = await Email.findOne({ userId, emailId }).lean();
-
-    if (!email) {
-      res.status(404).json({ error: `Email not found: ${emailId}` });
-      return;
-    }
-
-    // Sender-watchlist invariant: the AI must never receive email from an
-    // unwatched sender, including via this manual trigger. To reprocess a
-    // skipped email, add its sender to the watchlist first (POST /senders).
-    const { WatchedSender } = await import('../../../temporal-workflows/src/models');
-    const { senderMatchesWatchlist } = await import(
-      '../../../temporal-workflows/src/shared/sender-match'
-    );
-    const entries = await WatchedSender.find({ userId }).lean();
-    if (!senderMatchesWatchlist(email.from, entries)) {
-      res.status(403).json({
-        error: 'SENDER_NOT_WATCHED',
-        message: `Sender "${email.from}" is not in the user's watchlist. Add it via POST /senders before reprocessing.`,
-      });
-      return;
-    }
-
-    const client = await getTemporalClient();
-    const workflowId = `${WORKFLOW_IDS.PIPELINE_PREFIX}-${emailId}-manual`;
-
-    const handle = await client.workflow.start(transactionPipelineWorkflow, {
-      taskQueue: TASK_QUEUES.PIPELINE,
-      workflowId,
-      args: [{
         userId,
         emailId,
         subject: email.subject,
         from: email.from,
         body: email.body,
         date: email.date,
-        workflowId
-      }]
-    });
+        workflowId,
+      },
+    ],
+  });
 
-    res.status(202).json({
-      workflowId: handle.workflowId,
-      runId: handle.firstExecutionRunId,
-      emailId,
-      status: 'started'
-    });
-  } catch (err) {
-    logger.error('Failed to start pipeline workflow', { err });
-    res.status(500).json({ error: 'Failed to start pipeline workflow' });
-  }
+  res.status(202).json({
+    workflowId: handle.workflowId,
+    runId: handle.firstExecutionRunId,
+    emailId,
+    status: 'started',
+  });
 }

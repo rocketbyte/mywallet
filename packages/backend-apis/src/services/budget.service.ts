@@ -1,15 +1,10 @@
 import { Budget, Transaction } from '../../../temporal-workflows/src/models';
 import type { BudgetInterface } from '../../../temporal-workflows/src/models/budget.model';
 import { budgetTotal, resolveEffectiveBudget } from '../../../temporal-workflows/src/shared/budget-limit';
-import {
-  NOT_CARD_PAYMENT,
-  budgetBalance,
-  monthRange,
-  monthTotals,
-  round2,
-} from '../../../temporal-workflows/src/shared/money';
+import { budgetBalance, countable, monthTotals, round2 } from '../../../temporal-workflows/src/shared/money';
+import { dayOf, monthDays, monthOf, monthRange } from '../../../temporal-workflows/src/shared/calendar';
+import { today, walletSettings, type WalletSettings } from '../../../temporal-workflows/src/shared/wallet-settings';
 import { CreditCardService } from './credit-card.service';
-import { periodStart, periodEnd } from '../utils/date.utils';
 import type { BudgetDTO, UpsertBudgetInput } from '../types/budget.types';
 
 /** Clamp a category limit into `[0, cap]` so it never exceeds the budget cap. */
@@ -28,17 +23,16 @@ interface CategorySpend {
  * regardless of which month's row supplied the limits (carry-forward).
  */
 async function getSpentByCategory(
-  userId: string,
+  wallet: WalletSettings,
   year: number,
   month: number,
 ): Promise<Record<string, CategorySpend>> {
   const rows = await Transaction.aggregate<{ _id: string; total: number; count: number }>([
     {
       $match: {
-        userId,
-        ...NOT_CARD_PAYMENT,
+        ...countable(wallet),
         transactionType: 'debit',
-        transactionDate: monthRange(year, month),
+        transactionDate: monthRange(year, month, wallet.timezone),
       },
     },
     { $group: { _id: '$category', total: { $sum: '$amount' }, count: { $sum: 1 } } },
@@ -84,9 +78,11 @@ export class BudgetService {
    */
   private async buildDTO(effective: EffectiveBudget): Promise<BudgetDTO> {
     const { doc, isCarriedForward, year, month } = effective;
+    const wallet = await walletSettings(doc.userId);
+    const { first, last } = monthDays(year, month);
     const [spentByCategory, { income, expenses: totalSpent }, cardCosts] = await Promise.all([
-      getSpentByCategory(doc.userId, year, month),
-      monthTotals(doc.userId, year, month),
+      getSpentByCategory(wallet, year, month),
+      monthTotals(wallet, year, month),
       this.cards.getMonthCosts(doc.userId, year, month),
     ]);
 
@@ -109,8 +105,8 @@ export class BudgetService {
       userId: doc.userId,
       year,
       month,
-      periodStart: periodStart(month, year),
-      periodEnd: periodEnd(month, year),
+      periodStart: first,
+      periodEnd: last,
       isCarriedForward,
       totalBudget,
       totalSpent,
@@ -124,15 +120,15 @@ export class BudgetService {
 
   /** Effective budget for the current calendar month (carry-forward aware). */
   async getCurrent(userId: string): Promise<BudgetDTO | null> {
-    const now = new Date();
-    const effective = await this.resolveEffective(userId, now.getFullYear(), now.getMonth() + 1);
+    const { year, month } = monthOf(today(await walletSettings(userId)));
+    const effective = await this.resolveEffective(userId, year, month);
     if (!effective) return null;
     return this.buildDTO(effective);
   }
 
   /** Creates or replaces the budget row for a month and returns its live DTO. */
   async upsert(userId: string, input: UpsertBudgetInput): Promise<BudgetDTO> {
-    const { year, month } = this.resolveMonth(input);
+    const { year, month } = await this.resolveMonth(userId, input);
     const rawCategories = (input.categories ?? []).map((c) => ({
       category: c.category,
       budgetAmount: c.budget,
@@ -162,7 +158,7 @@ export class BudgetService {
     const doc = await Budget.findOneAndUpdate(
       { userId, year, month },
       { $set: set },
-      { upsert: true, new: true },
+      { upsert: true, returnDocument: 'after' },
     ).lean<BudgetInterface>();
 
     return this.buildDTO({ doc, isCarriedForward: false, year, month });
@@ -191,19 +187,27 @@ export class BudgetService {
     const doc = await Budget.findOneAndUpdate(
       { _id: id, userId },
       { $set: updates },
-      { new: true },
+      { returnDocument: 'after' },
     ).lean<BudgetInterface>();
     if (!doc) return null;
 
-    const year = doc.year ?? new Date().getFullYear();
-    const month = doc.month ?? new Date().getMonth() + 1;
-    return this.buildDTO({ doc, isCarriedForward: false, year, month });
+    const current = monthOf(today(await walletSettings(userId)));
+    return this.buildDTO({
+      doc,
+      isCarriedForward: false,
+      year: doc.year ?? current.year,
+      month: doc.month ?? current.month,
+    });
   }
 
-  /** Accepts explicit `year`/`month`, a `periodStart` date, or defaults to now. */
-  private resolveMonth(input: UpsertBudgetInput): { year: number; month: number } {
+  /** The explicit month, or the one `periodStart` falls in. */
+  private async resolveMonth(userId: string, input: UpsertBudgetInput): Promise<{ year: number; month: number }> {
     if (input.year && input.month) return { year: input.year, month: input.month };
-    const date = input.periodStart ? new Date(input.periodStart) : new Date();
-    return { year: date.getFullYear(), month: date.getMonth() + 1 };
+    const wallet = await walletSettings(userId);
+    const { periodStart } = input;
+    if (!periodStart) return monthOf(today(wallet));
+    // A client that sends a day, or the same day at midnight UTC, means that day.
+    const isDay = /^\d{4}-\d{2}-\d{2}(T00:00(:00(\.0+)?)?Z)?$/.test(periodStart);
+    return monthOf(isDay ? periodStart : dayOf(periodStart, wallet.timezone));
   }
 }

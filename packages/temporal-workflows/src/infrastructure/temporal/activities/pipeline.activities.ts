@@ -1,6 +1,5 @@
 /**
- * Pipeline Activities (Layer 3 - Interface Adapters)
- * Implements the 3-step AI transaction extraction pipeline.
+ * The pipeline from an email to a transaction.
  *
  * Step 1 — classifyEmail:   AI determines if the email is a bank transaction.
  * Step 2 — extractTransaction: AI extracts structured transaction data.
@@ -9,7 +8,7 @@
  * Every step loads its prompt config from the `pipeline_steps` collection at
  * runtime, so prompts can be updated without redeploying the worker.
  */
-import { Context } from '@temporalio/activity';
+import { ApplicationFailure, Context } from '@temporalio/activity';
 import { DependencyContainer } from 'tsyringe';
 
 import { AIGatewayInterface } from '../../../application/interfaces/gateways/ai-gateway.interface';
@@ -25,18 +24,29 @@ import {
   StoredTransactionResult
 } from '../../../shared/types';
 import { PIPELINE_STEP_KEYS, DUPLICATE_LOOKBACK_MINUTES } from '../../../shared/constants';
+import type { AiFeature } from '../../../shared/ai-usage';
+import { emailForModel, hasOrderToModel, trimAroundAmounts } from '../../../shared/email-text';
+import {
+  ClassificationSchema,
+  EMAIL_LIMITS,
+  ExtractionSchema,
+  MIN_CONFIDENCE,
+  isAmountInEmail,
+  isCardInEmail,
+  isInjectedAmount,
+  mayBeTransaction,
+  readableEmail,
+  type EmailText,
+} from '../../../shared/extraction';
+import { renderTemplate } from '../../../shared/render-template';
 import { normalizeMerchant } from '../../../shared/normalize-merchant';
 import { findInheritedFixedExpense } from '../../../shared/fixed-expense';
 import { findCardLink } from '../../../shared/card-link';
 import { evaluateBudgetAlert } from '../../../shared/budget-alert';
+import { parseInstant } from '../../../shared/calendar';
+import { walletSettings } from '../../../shared/wallet-settings';
 
-// ---------------------------------------------------------------------------
-// Template interpolation helper
-// Replaces {{variable}} tokens in a prompt template with actual values.
-// ---------------------------------------------------------------------------
-function renderTemplate(template: string, vars: Record<string, string>): string {
-  return template.replace(/\{\{(\w+)\}\}/g, (_, key) => vars[key] ?? '');
-}
+const NOT_A_TRANSACTION = 'skipped: not a transaction';
 
 export function createPipelineActivities(container: DependencyContainer) {
   const aiGateway = container.resolve<AIGatewayInterface>('AIGatewayInterface');
@@ -44,117 +54,108 @@ export function createPipelineActivities(container: DependencyContainer) {
   const transactionRepo = container.resolve<TransactionRepositoryInterface>('TransactionRepositoryInterface');
   const emailRepo = container.resolve<EmailRepositoryInterface>('EmailRepositoryInterface');
 
+  /** Asks the model, with a heartbeat so Temporal soon notices a dead worker. */
+  async function ask(
+    stepKey: string,
+    feature: AiFeature,
+    { userId, from, date }: { userId: string; from: string; date: Date },
+    email: EmailText,
+    vars: Record<string, string> = {},
+  ): Promise<unknown> {
+    const step = await pipelineStepRepo.getActiveStep(stepKey);
+    const activity = Context.current();
+    const heartbeat = setInterval(() => activity.heartbeat('ai-call-in-progress'), 20_000);
+    try {
+      const { data } = await aiGateway.extractStructuredData({
+        caller: { userId, feature },
+        systemPrompt: step.systemPrompt,
+        userPrompt: renderTemplate(step.userPromptTemplate, {
+          ...vars,
+          email_subject: email.subject,
+          email_from: emailForModel(from.replace(/[<>]/g, ' ')),
+          email_body: email.body,
+          email_date: new Date(date).toISOString(),
+        }),
+        temperature: step.temperature,
+        maxTokens: step.maxTokens,
+      });
+      return data;
+    } finally {
+      clearInterval(heartbeat);
+    }
+  }
+
   return {
     /**
-     * Step 1: Classify Email
-     *
-     * Asks the AI whether the email contains a bank transaction notification
-     * (credit, debit, transfer, payment, refund, etc.).
-     * Returns a classification result with confidence score.
+     * Step 1: whether the email reports a bank transaction. One without any amount does
+     * not, and needs no model. An email that is not a transaction is finished here.
      */
     async classifyEmail(input: ClassifyEmailInput): Promise<ClassificationResult> {
       Context.current().heartbeat('started');
+      const email = readableEmail(input);
 
-      const step = await pipelineStepRepo.getActiveStep(PIPELINE_STEP_KEYS.CLASSIFY_EMAIL);
-
-      const userMessage = renderTemplate(step.userPromptTemplate, {
-        email_subject: input.subject,
-        email_from: input.from,
-        email_body: input.body,
-        email_date: new Date(input.date).toISOString()
-      });
-
-      // Heartbeat every 20s during the AI call so Temporal detects a crashed
-      // worker within heartbeatTimeout (2 min) rather than startToCloseTimeout.
-      const heartbeat = setInterval(() => {
-        try { Context.current().heartbeat('ai-call-in-progress'); } catch {}
-      }, 20_000);
-
-      let result;
-      try {
-        result = await aiGateway.extractStructuredData({
-          systemPrompt: step.systemPrompt,
-          userPrompt: userMessage,
-          temperature: step.temperature,
-          maxTokens: step.maxTokens,
-          responseFormat: 'json'
-        });
-      } finally {
-        clearInterval(heartbeat);
-      }
-
-      const data = result.data as Partial<ClassificationResult>;
-
-      return {
-        isTransaction: data.isTransaction ?? false,
-        confidence: data.confidence ?? result.confidence ?? 0,
-        transactionType: data.transactionType,
-        reasoning: data.reasoning
+      let result: ClassificationResult = {
+        isTransaction: false,
+        confidence: 1,
+        reasoning: 'The email has no amount',
       };
+      if (mayBeTransaction(email)) {
+        const body = trimAroundAmounts(email.body, EMAIL_LIMITS.classify);
+        const answer = await ask(PIPELINE_STEP_KEYS.CLASSIFY_EMAIL, 'classify_email', input, { ...email, body });
+        // An answer in another shape fails the attempt, and Temporal asks again.
+        result = ClassificationSchema.parse(answer);
+      }
+      if (!result.isTransaction) {
+        await emailRepo.updateProcessingStatus(input.userId, input.emailId, {
+          isProcessed: true,
+          processedAt: new Date(),
+          confidence: result.confidence,
+          processingError: NOT_A_TRANSACTION,
+        });
+      }
+      return result;
     },
 
     /**
-     * Step 2: Extract Transaction Data
-     *
-     * Asks the AI to extract all relevant financial details from the email
-     * and return them as structured JSON.
+     * Step 2: the transaction the email reports, checked against the email. What does
+     * not match is marked for review; without a usable amount there is nothing to store.
      */
     async extractTransactionData(input: ExtractTransactionDataInput): Promise<RawTransactionData> {
       Context.current().heartbeat('started');
+      const email = readableEmail(input);
+      const sent = { ...email, body: trimAroundAmounts(email.body, EMAIL_LIMITS.extract) };
 
-      const step = await pipelineStepRepo.getActiveStep(PIPELINE_STEP_KEYS.EXTRACT_TRANSACTION);
-
-      const userMessage = renderTemplate(step.userPromptTemplate, {
-        email_subject: input.subject,
-        email_from: input.from,
-        email_body: input.body,
-        email_date: new Date(input.date).toISOString(),
-        transaction_type: input.classificationResult.transactionType ?? ''
-      });
-
-      const heartbeat = setInterval(() => {
-        try { Context.current().heartbeat('ai-call-in-progress'); } catch {}
-      }, 20_000);
-
-      let result;
-      try {
-        result = await aiGateway.extractStructuredData({
-          systemPrompt: step.systemPrompt,
-          userPrompt: userMessage,
-          temperature: step.temperature,
-          maxTokens: step.maxTokens,
-          responseFormat: 'json'
+      const extract = async () => {
+        const answer = await ask(PIPELINE_STEP_KEYS.EXTRACT_TRANSACTION, 'extract_transaction', input, sent, {
+          transaction_type: input.classificationResult.transactionType ?? '',
         });
-      } finally {
-        clearInterval(heartbeat);
+        const { success, data } = ExtractionSchema.safeParse(answer);
+        return success && !isInjectedAmount(data.amount, input, email) ? data : null;
+      };
+      const data = (await extract()) ?? (await extract());
+      if (!data) {
+        throw ApplicationFailure.nonRetryable('The model gave no usable amount for the email', 'InvalidExtraction');
       }
 
-      const data = result.data as Partial<RawTransactionData>;
-
-      // Prefer the bank's transaction date from the body, but fall back to
-      // the email's receivedAt when the AI returns nothing OR a date that's
-      // suspiciously far from when the bank actually notified us. This
-      // catches the small-model hallucination case (e.g. a 4B model
-      // inventing "tomorrow at noon UTC" for an email with no date in the
-      // body). 30 days is generous — a real bank notification is almost
-      // never delayed that long.
-      const emailDate = new Date(input.date);
-      const transactionDate = pickReliableDate(data.transactionDate, emailDate);
-
-      const normalizedMerchant = normalizeMerchant(data.merchant) || 'Unknown';
+      const wallet = await walletSettings(input.userId);
+      const isCardShown = !data.accountLast4 || isCardInEmail(data.accountLast4, email);
+      const isDoubtful =
+        !isAmountInEmail(data.amount, email) ||
+        !isCardShown ||
+        hasOrderToModel(`${input.subject}\n${input.body}`) ||
+        Math.min(data.confidence, input.classificationResult.confidence) < MIN_CONFIDENCE;
 
       return {
-        merchant: normalizedMerchant,
-        amount: Number(data.amount) || 0,
-        currency: data.currency ?? 'USD',
-        transactionDate,
-        transactionType: data.transactionType ?? (input.classificationResult.transactionType === 'credit' ? 'credit' : 'debit'),
+        ...data,
+        merchant: normalizeMerchant(data.merchant) || 'Unknown',
+        currency: data.currency ?? wallet.currency,
+        transactionDate: pickReliableDate(data.transactionDate, new Date(input.date), wallet.timezone),
+        transactionType:
+          data.transactionType ?? (input.classificationResult.transactionType === 'credit' ? 'credit' : 'debit'),
         bankName: data.bankName ?? '',
-        accountLast4: data.accountLast4,
-        referenceNumber: data.referenceNumber,
-        category: data.category ?? 'Other',
-        description: data.description,
-        confidence: data.confidence ?? result.confidence ?? 0
+        // Digits the email does not show would link the purchase to the wrong card.
+        accountLast4: isCardShown ? data.accountLast4 : undefined,
+        ...(isDoubtful && { needsReview: true }),
       };
     },
 
@@ -176,11 +177,19 @@ export function createPipelineActivities(container: DependencyContainer) {
       // 1. Idempotency check — same email re-processed.
       const existingByEmail = await transactionRepo.findByEmailId(input.userId, input.emailId);
       if (existingByEmail) {
+        // An attempt that stopped after saving the transaction left the email open.
+        await emailRepo.updateProcessingStatus(input.userId, input.emailId, {
+          isProcessed: true,
+          processedAt: new Date(),
+          workflowId: input.workflowId,
+          transactionId: existingByEmail.id,
+          confidence: input.rawData.confidence,
+        });
         // Re-evaluate on the idempotent path so a retry after the transaction
         // was written but before the alert was created still generates it.
         await evaluateBudgetAlert({
           userId: input.userId,
-          category: input.rawData.category ?? 'Other',
+          category: input.rawData.category ?? 'other',
           transactionType: input.rawData.transactionType,
           transactionDate: input.rawData.transactionDate,
           currency: input.rawData.currency,
@@ -205,7 +214,7 @@ export function createPipelineActivities(container: DependencyContainer) {
         windowMinutes: DUPLICATE_LOOKBACK_MINUTES
       });
       if (recentDuplicate) {
-        await emailRepo.updateProcessingStatus(input.emailId, {
+        await emailRepo.updateProcessingStatus(input.userId, input.emailId, {
           isProcessed: true,
           processedAt: new Date(),
           workflowId: input.workflowId,
@@ -231,24 +240,25 @@ export function createPipelineActivities(container: DependencyContainer) {
       // month, so recurring email charges stay flagged consistently with manual
       // entries. Runs only for genuine inserts (after the dedup checks above) and
       // only for expenses — income (credit) is never a fixed expense.
+      const { timezone } = await walletSettings(input.userId);
       const isFixedExpense =
         input.rawData.transactionType === 'debit' &&
         (await findInheritedFixedExpense({
           userId: input.userId,
-          category: input.rawData.category ?? 'Other',
+          category: input.rawData.category ?? 'other',
           amount: input.rawData.amount,
           merchant: input.rawData.merchant,
           transactionDate: input.rawData.transactionDate,
+          timezone,
         }));
 
       const cardLink = await findCardLink(
         input.userId,
         input.rawData.accountLast4,
-        input.rawData.category ?? 'Other',
+        input.rawData.category ?? 'other',
       );
 
       const transaction = await transactionRepo.save({
-        id: '',
         emailId: input.emailId,
         userId: input.userId,
         emailSubject: sourceEmail?.subject ?? '',
@@ -262,16 +272,17 @@ export function createPipelineActivities(container: DependencyContainer) {
         transactionType: input.rawData.transactionType,
         bankName: input.rawData.bankName,
         accountNumber: input.rawData.accountLast4 ?? '',
-        category: input.rawData.category ?? 'Other',
+        category: input.rawData.category ?? 'other',
         confidence: input.rawData.confidence,
         isFixedExpense,
+        ...(input.rawData.needsReview && { needsReview: true }),
         ...cardLink,
         workflowId: input.workflowId,
         workflowRunId: input.workflowRunId,
-        rawData: input.rawData
-      } as any);
+        extractedData: { ...input.rawData }
+      });
 
-      await emailRepo.updateProcessingStatus(input.emailId, {
+      await emailRepo.updateProcessingStatus(input.userId, input.emailId, {
         isProcessed: true,
         processedAt: new Date(),
         workflowId: input.workflowId,
@@ -285,9 +296,9 @@ export function createPipelineActivities(container: DependencyContainer) {
       // its category's month-to-date spend to or past its budget limit.
       await evaluateBudgetAlert({
         userId: input.userId,
-        category: transaction.category ?? 'Other',
-        transactionType: transaction.transactionType,
-        transactionDate: transaction.transactionDate,
+        category: input.rawData.category ?? 'other',
+        transactionType: input.rawData.transactionType,
+        transactionDate: input.rawData.transactionDate,
         currency: transaction.currency,
       });
 
@@ -311,10 +322,9 @@ const MAX_AI_DATE_DRIFT_MS = 30 * 24 * 60 * 60 * 1000;
  * receivedAt. Guards against small models hallucinating a future date
  * for emails that contain no date in the body.
  */
-function pickReliableDate(aiValue: unknown, receivedAt: Date): Date {
-  if (typeof aiValue !== 'string' || !aiValue) return receivedAt;
-  const parsed = new Date(aiValue);
-  if (Number.isNaN(parsed.getTime())) return receivedAt;
+function pickReliableDate(aiValue: unknown, receivedAt: Date, timezone: string): Date {
+  const parsed = typeof aiValue === 'string' ? parseInstant(aiValue, timezone) : null;
+  if (!parsed) return receivedAt;
   if (Math.abs(parsed.getTime() - receivedAt.getTime()) > MAX_AI_DATE_DRIFT_MS) return receivedAt;
   return parsed;
 }

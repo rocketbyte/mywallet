@@ -1,13 +1,13 @@
 import { Router } from 'express';
+import { route } from '../http/route';
+import { UpdateMeSchema } from '../types/auth.types';
 import { AuthController } from '../controllers/auth.controller';
-import { TenantService } from '../services/tenant.service';
-import { getUserId } from '../auth';
-import { logger } from '../utils/logger';
+import { TenantController } from '../controllers/tenant.controller';
 import { emailProviders } from '../providers';
 
 const router = Router();
 const controller = new AuthController(emailProviders);
-const tenantService = new TenantService();
+const tenants = new TenantController();
 
 /**
  * @openapi
@@ -66,7 +66,7 @@ const tenantService = new TenantService();
  *       500:
  *         $ref: '#/components/responses/ServerError'
  */
-router.get('/', controller.getMe.bind(controller));
+route(router, 'get', '/', { access: 'user' }, controller.getMe.bind(controller));
 
 /**
  * @openapi
@@ -110,7 +110,13 @@ router.get('/', controller.getMe.bind(controller));
  *       500:
  *         $ref: '#/components/responses/ServerError'
  */
-router.patch('/', controller.updateMe.bind(controller));
+route(
+  router,
+  'patch',
+  '/',
+  { access: 'user', body: UpdateMeSchema },
+  controller.updateMe.bind(controller),
+);
 
 /**
  * @openapi
@@ -148,14 +154,6 @@ router.patch('/', controller.updateMe.bind(controller));
  *       500:
  *         $ref: '#/components/responses/ServerError'
  */
-router.get('/wallets', async (req, res) => {
-  try {
-    const wallets = await tenantService.listWalletsForUser(getUserId(req));
-    res.json({ wallets });
-  } catch (error) {
-    logger.error('Failed to list wallets', { error });
-    res.status(500).json({ error: 'Failed to list wallets' });
-  }
-});
+route(router, 'get', '/wallets', { access: 'user' }, tenants.listWallets.bind(tenants));
 
 export default router;

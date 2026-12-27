@@ -22,3 +22,8 @@ export async function getTemporalClient(): Promise<Client> {
 
   return client;
 }
+
+export async function closeTemporalClient(): Promise<void> {
+  await client?.connection.close();
+  client = null;
+}

@@ -1,4 +1,12 @@
-import { TransactionAnalysis } from '../../../temporal-workflows/src/models';
+import { TransactionAnalysis, type Stored } from '../../../temporal-workflows/src/models';
+import type {
+  AnalysisInputs,
+  AnalysisModelMeta,
+  AnalysisSuggestion,
+  TransactionAnalysisInterface,
+} from '../../../temporal-workflows/src/models/transaction-analysis.model';
+import { addDays } from '../../../temporal-workflows/src/shared/calendar';
+import { today, walletSettings } from '../../../temporal-workflows/src/shared/wallet-settings';
 import { getTemporalClient } from '../config/temporal-client';
 import { TASK_QUEUES } from '../../../temporal-workflows/src/shared/constants';
 
@@ -16,17 +24,17 @@ export interface AnalysisDTO {
   currency: string;
   /** Language the report text was written in ('en' | 'es'). */
   language: string;
-  inputs: any;
+  inputs: AnalysisInputs;
   summary: string;
   fullSummary: string;
-  suggestions: any[];
-  modelMeta: any;
+  suggestions: AnalysisSuggestion[];
+  modelMeta: AnalysisModelMeta;
   status: 'ready' | 'failed';
   failureReason?: string;
   generatedAt: string;
 }
 
-function toDTO(doc: any): AnalysisDTO {
+function toDTO(doc: Stored<TransactionAnalysisInterface>): AnalysisDTO {
   return {
     id: String(doc._id),
     userId: doc.userId,
@@ -44,21 +52,14 @@ function toDTO(doc: any): AnalysisDTO {
   };
 }
 
-function yesterdayISO(): string {
-  const d = new Date();
-  d.setUTCDate(d.getUTCDate() - 1);
-  return d.toISOString().slice(0, 10);
-}
-
 export class AnalysisService {
   async list(userId: string, filters: AnalysisListFilters) {
-    const query: Record<string, any> = { userId };
-
-    if (filters.from || filters.to) {
-      query.analysisDate = {};
-      if (filters.from) query.analysisDate.$gte = new Date(`${filters.from}T00:00:00.000Z`);
-      if (filters.to) query.analysisDate.$lte = new Date(`${filters.to}T23:59:59.999Z`);
-    }
+    const { from, to } = filters;
+    const analysisDate = {
+      ...(from && { $gte: new Date(`${from}T00:00:00.000Z`) }),
+      ...(to && { $lte: new Date(`${to}T23:59:59.999Z`) }),
+    };
+    const query = { userId, ...((from || to) && { analysisDate }) };
 
     const [docs, total] = await Promise.all([
       TransactionAnalysis.find(query)
@@ -86,7 +87,8 @@ export class AnalysisService {
   }
 
   async runNow(userId: string, analysisDate?: string): Promise<{ workflowId: string; runId: string }> {
-    const date = analysisDate ?? yesterdayISO();
+    // A day that ended for the tenant, whatever the server's clock says.
+    const date = analysisDate ?? addDays(today(await walletSettings(userId)), -1);
     const client = await getTemporalClient();
     const workflowId = `daily-analysis-wf-${userId}-${date}-${Date.now()}`;
     const handle = await client.workflow.start('dailyTransactionAnalysisWorkflow', {

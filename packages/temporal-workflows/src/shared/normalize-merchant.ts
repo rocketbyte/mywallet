@@ -16,7 +16,7 @@
  * Idempotent: normalizeMerchant(normalizeMerchant(x)) === normalizeMerchant(x).
  */
 
-export const PRESERVED_ACRONYMS: ReadonlySet<string> = new Set([
+const PRESERVED_ACRONYMS: ReadonlySet<string> = new Set([
   'USA', 'NYC', 'LA', 'ATM', 'POS', 'USD', 'EUR', 'DOP',
   'LLC', 'INC', 'CO', 'BBQ', 'DIY', 'IT', 'AI',
 ]);

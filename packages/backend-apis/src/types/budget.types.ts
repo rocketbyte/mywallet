@@ -1,3 +1,6 @@
+import { z } from 'zod';
+import { isTransactionCategoryKey } from '../../../temporal-workflows/src/shared/categories';
+import { MAX_AMOUNT, instant } from '../http/schemas';
 import type { BalanceBasis } from '../../../temporal-workflows/src/shared/money';
 
 export interface BudgetCategoryDTO {
@@ -46,14 +49,37 @@ export interface BudgetDTO {
   progressPercent?: number;
 }
 
-export interface UpsertBudgetInput {
+const limit = z.number().min(0).max(MAX_AMOUNT);
+
+const budgetFields = z.object({
   /** Preferred: explicit month. `periodStart` accepted for back-compat. */
-  year?: number;
-  month?: number;
-  periodStart?: string;
+  year: z.number().int().min(2000).max(2100).optional(),
+  month: z.number().int().min(1).max(12).optional(),
+  periodStart: instant.optional(),
   /** Optional explicit total cap; defaults to the sum of category budgets. */
-  limitAmount?: number;
+  limitAmount: limit.optional(),
   /** Lock state for the budget cap and category limits. */
-  locked?: boolean;
-  categories?: { category: string; budget: number }[];
-}
+  locked: z.boolean().optional(),
+  categories: z
+    .array(
+      z.object({
+        category: z.string().refine(isTransactionCategoryKey, 'must be one of the supported category keys'),
+        budget: limit,
+      }),
+    )
+    .max(50)
+    .optional(),
+});
+
+export const UpsertBudgetSchema = budgetFields.refine(
+  (budget) => {
+    const hasMonth = (budget.year && budget.month) || budget.periodStart;
+    return hasMonth && (budget.limitAmount !== undefined || budget.categories?.length);
+  },
+  { message: 'Provide year+month (or periodStart) and either limitAmount or categories' },
+);
+
+export const UpdateBudgetSchema = budgetFields.pick({ limitAmount: true, locked: true, categories: true });
+
+export type UpsertBudgetInput = z.output<typeof UpsertBudgetSchema>;
+export type UpdateBudgetInput = z.output<typeof UpdateBudgetSchema>;

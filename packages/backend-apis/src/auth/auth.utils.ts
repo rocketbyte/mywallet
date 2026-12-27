@@ -2,7 +2,7 @@ import type { Request } from 'express';
 
 export function getUserId(req: Request): string {
   if (!req.user?.id) {
-    throw new Error('No authenticated user on request — requireAuth middleware must run before this handler');
+    throw new Error('No authenticated user on request — the route must require one');
   }
   return req.user.id;
 }
@@ -16,7 +16,7 @@ export function getUserId(req: Request): string {
  */
 export function getDataOwnerId(req: Request): string {
   if (!req.user?.id) {
-    throw new Error('No authenticated user on request — requireAuth middleware must run before this handler');
+    throw new Error('No authenticated user on request — the route must require one');
   }
   return req.user.dataOwnerId ?? req.user.id;
 }

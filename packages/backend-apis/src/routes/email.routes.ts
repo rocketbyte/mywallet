@@ -1,9 +1,10 @@
 import { Router } from 'express';
+import { route } from '../http/route';
+import { EmailListQuery, EmailParams, EmailSearchQuery } from '../types/email.types';
 import { EmailController } from '../controllers/email.controller';
-import mongoose from 'mongoose';
 
 const router = Router();
-const controller = new EmailController(mongoose.connection);
+const controller = new EmailController();
 
 /**
  * @openapi
@@ -57,7 +58,13 @@ const controller = new EmailController(mongoose.connection);
  *       500:
  *         $ref: '#/components/responses/ServerError'
  */
-router.get('/', controller.getAllEmails.bind(controller));
+route(
+  router,
+  'get',
+  '/',
+  { access: 'user', query: EmailListQuery },
+  controller.getAllEmails.bind(controller),
+);
 
 /**
  * @openapi
@@ -102,7 +109,13 @@ router.get('/', controller.getAllEmails.bind(controller));
  *       500:
  *         $ref: '#/components/responses/ServerError'
  */
-router.get('/search', controller.searchEmails.bind(controller));
+route(
+  router,
+  'get',
+  '/search',
+  { access: 'user', query: EmailSearchQuery },
+  controller.searchEmails.bind(controller),
+);
 
 /**
  * @openapi
@@ -136,6 +149,12 @@ router.get('/search', controller.searchEmails.bind(controller));
  *       500:
  *         $ref: '#/components/responses/ServerError'
  */
-router.get('/:id', controller.getEmailById.bind(controller));
+route(
+  router,
+  'get',
+  '/:id',
+  { access: 'user', params: EmailParams },
+  controller.getEmailById.bind(controller),
+);
 
 export default router;

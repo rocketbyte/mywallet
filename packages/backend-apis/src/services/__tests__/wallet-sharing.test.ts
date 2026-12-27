@@ -17,6 +17,7 @@ import type { Request, Response } from 'express';
 import { TenantService } from '../tenant.service';
 import { walletContext, isBudgetHidden } from '../../auth/wallet-context';
 import { maskBudgetForMember } from '../../utils/budget-visibility';
+import type { ApiError } from '../../http/errors';
 import type { AuthUser } from '../../auth/types';
 import type { BudgetDTO } from '../../types/budget.types';
 import { Tenant, TenantMembership, User } from '../../../../temporal-workflows/src/models';
@@ -62,7 +63,7 @@ test('addMember creates a membership and never touches the member User.tenantId'
 
   const membership = await TenantMembership.findOne({ tenantId: owner.tenant._id, userId: member.user._id }).lean();
   assert.ok(membership, 'membership row exists');
-  assert.equal(membership!.status, 'active');
+  assert.equal(membership.status, 'active');
 });
 
 test('addMember is idempotent and rejects the owner themselves', async () => {
@@ -108,19 +109,20 @@ test('listWalletsForUser returns own wallet first, then memberships', async () =
 // walletContext middleware
 // ---------------------------------------------------------------------------
 
-function fakeReqRes(user: AuthUser, opts: { header?: string; method?: string } = {}) {
-  let statusCode = 0;
-  let body: unknown;
+/** Runs the middleware for a request and returns what it leaves: the request and any error. */
+async function runWalletContext(user: AuthUser, wallet?: string) {
   const req = {
     user,
-    method: opts.method ?? 'GET',
-    header: (name: string) => (name.toLowerCase() === 'x-wallet-id' ? opts.header : undefined),
+    header: (name: string) => (name.toLowerCase() === 'x-wallet-id' ? wallet : undefined),
   } as unknown as Request;
-  const res = {
-    status(code: number) { statusCode = code; return this; },
-    json(payload: unknown) { body = payload; return this; },
-  } as unknown as Response;
-  return { req, res, result: () => ({ statusCode, body }) };
+  let error: ApiError | undefined;
+  let nexted = false;
+  await walletContext(req, {} as Response, (e?: unknown) => {
+    nexted = true;
+    error = e as ApiError | undefined;
+  });
+  assert.ok(nexted);
+  return { req, error };
 }
 
 function authUserFor(userId: string, tenantId: string): AuthUser {
@@ -129,13 +131,11 @@ function authUserFor(userId: string, tenantId: string): AuthUser {
 
 test('walletContext: no header keeps owner context', async () => {
   const owner = await seedUserWithTenant('owner@x.com', 'Owner');
-  const user = authUserFor(String(owner.user._id), String(owner.tenant._id));
-  const { req, res } = fakeReqRes(user);
+  const { req, error } = await runWalletContext(
+    authUserFor(String(owner.user._id), String(owner.tenant._id)),
+  );
 
-  let nexted = false;
-  await walletContext(req, res, () => { nexted = true; });
-
-  assert.ok(nexted);
+  assert.equal(error, undefined);
   assert.equal(req.walletRole, 'owner');
   assert.equal(req.user!.dataOwnerId, String(owner.user._id));
 });
@@ -146,29 +146,19 @@ test('walletContext: member header scopes data owner without mutating the cached
   await service.addMember(String(owner.user._id), { email: 'member@x.com' });
 
   const cached = authUserFor(String(member.user._id), String(member.tenant._id));
-  const { req, res } = fakeReqRes(cached, { header: String(owner.tenant._id) });
+  const { req, error } = await runWalletContext(cached, String(owner.tenant._id));
 
-  let nexted = false;
-  await walletContext(req, res, () => { nexted = true; });
-
-  assert.ok(nexted);
+  assert.equal(error, undefined);
   assert.equal(req.walletRole, 'member');
   assert.equal(req.user!.dataOwnerId, String(owner.user._id), 'request scoped to the shared wallet');
   assert.equal(cached.dataOwnerId, String(member.user._id), 'cached AuthUser untouched');
 });
 
-test('walletContext: mutating verbs are rejected in member context', async () => {
+test('walletContext: an account that points at the wallet of someone else is a member of it', async () => {
   const owner = await seedUserWithTenant('owner@x.com', 'Owner');
-  const member = await seedUserWithTenant('member@x.com', 'Member');
-  await service.addMember(String(owner.user._id), { email: 'member@x.com' });
-
-  const user = authUserFor(String(member.user._id), String(member.tenant._id));
-  const { req, res, result } = fakeReqRes(user, { header: String(owner.tenant._id), method: 'DELETE' });
-
-  await walletContext(req, res, () => { assert.fail('next() must not run'); });
-
-  assert.equal(result().statusCode, 403);
-  assert.equal((result().body as { error: string }).error, 'READ_ONLY_MEMBER');
+  const legacy = authUserFor('legacy-user', String(owner.tenant._id));
+  const { req } = await runWalletContext({ ...legacy, dataOwnerId: String(owner.user._id) });
+  assert.equal(req.walletRole, 'member');
 });
 
 test('walletContext: non-members and malformed ids get 404', async () => {
@@ -176,11 +166,10 @@ test('walletContext: non-members and malformed ids get 404', async () => {
   const stranger = await seedUserWithTenant('stranger@x.com', 'Stranger');
 
   const user = authUserFor(String(stranger.user._id), String(stranger.tenant._id));
-  for (const header of [String(owner.tenant._id), 'not-an-object-id']) {
-    const { req, res, result } = fakeReqRes(user, { header });
-    await walletContext(req, res, () => { assert.fail('next() must not run'); });
-    assert.equal(result().statusCode, 404);
-    assert.equal((result().body as { error: string }).error, 'WALLET_NOT_FOUND');
+  for (const wallet of [String(owner.tenant._id), 'not-an-object-id']) {
+    const { error } = await runWalletContext(user, wallet);
+    assert.equal(error!.status, 404);
+    assert.equal(error!.code, 'WALLET_NOT_FOUND');
   }
 });
 
@@ -191,9 +180,7 @@ test('walletContext: hidden-budget flag reaches isBudgetHidden', async () => {
   await service.addMember(String(owner.user._id), { email: 'member@x.com' });
 
   const user = authUserFor(String(member.user._id), String(member.tenant._id));
-  const { req, res } = fakeReqRes(user, { header: String(owner.tenant._id) });
-  await walletContext(req, res, () => {});
-
+  const { req } = await runWalletContext(user, String(owner.tenant._id));
   assert.equal(isBudgetHidden(req), true);
 });
 

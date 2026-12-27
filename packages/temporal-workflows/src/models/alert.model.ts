@@ -1,8 +1,11 @@
 import { Schema, model, Document } from 'mongoose';
 
+export const ALERT_KINDS = ['over', 'large', 'low', 'tip'] as const;
+export type AlertKind = (typeof ALERT_KINDS)[number];
+
 export interface AlertInterface extends Document {
   userId: string;
-  kind?: 'over' | 'large' | 'low' | 'tip';
+  kind?: AlertKind;
   title?: string;
   body?: string;
   read: boolean;
@@ -20,8 +23,8 @@ export interface AlertInterface extends Document {
 }
 
 const AlertSchema = new Schema<AlertInterface>({
-  userId: { type: String, required: true, index: true },
-  kind: { type: String, enum: ['over', 'large', 'low', 'tip'] },
+  userId: { type: String, required: true },
+  kind: { type: String, enum: ALERT_KINDS },
   title: { type: String },
   body: { type: String },
   read: { type: Boolean, default: false },

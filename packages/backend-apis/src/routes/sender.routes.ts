@@ -1,4 +1,7 @@
 import { Router } from 'express';
+import { route } from '../http/route';
+import { IdParams } from '../http/schemas';
+import { AddSenderSchema } from '../types/sender.types';
 import { SenderController } from '../controllers/sender.controller';
 
 const router = Router();
@@ -22,7 +25,7 @@ const controller = new SenderController();
  *       500:
  *         $ref: '#/components/responses/ServerError'
  */
-router.get('/', controller.getSenders.bind(controller));
+route(router, 'get', '/', { access: 'user' }, controller.getSenders.bind(controller));
 
 /**
  * @openapi
@@ -55,7 +58,13 @@ router.get('/', controller.getSenders.bind(controller));
  *       500:
  *         $ref: '#/components/responses/ServerError'
  */
-router.post('/', controller.addSender.bind(controller));
+route(
+  router,
+  'post',
+  '/',
+  { access: 'owner', body: AddSenderSchema },
+  controller.addSender.bind(controller),
+);
 
 /**
  * @openapi
@@ -77,6 +86,12 @@ router.post('/', controller.addSender.bind(controller));
  *       500:
  *         $ref: '#/components/responses/ServerError'
  */
-router.delete('/:id', controller.removeSender.bind(controller));
+route(
+  router,
+  'delete',
+  '/:id',
+  { access: 'owner', params: IdParams },
+  controller.removeSender.bind(controller),
+);
 
 export default router;

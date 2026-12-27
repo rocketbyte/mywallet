@@ -51,7 +51,8 @@ vim values-secrets.yaml
 
 Required secrets:
 - MongoDB root password
-- Gmail OAuth credentials (client ID, client secret, refresh token)
+- Gmail OAuth credentials (client ID, client secret)
+- Protection settings: the key for stored credentials and the Pub/Sub push identity
 - OpenAI API key
 
 ### 3. Install the Chart

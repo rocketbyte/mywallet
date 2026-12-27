@@ -29,7 +29,7 @@ and expenses, as `add-credit-cards` defines. Percentages have one decimal.
 | Expected daily rate | w × current + (1 − w) × usual, with w = days elapsed ÷ days in month | — |
 | Projected expenses | variable so far + expected rate × days left after today + max(fixed commitment, fixed posted) | `null` in the first 4 days without a usual rate |
 | Reserved for fixed | max(0, fixed commitment − fixed posted) | — |
-| Safe to spend per day | max(0, balance − reserved for fixed) ÷ days left, today included | `null` without a budget or income |
+| Safe to spend per day | max(0, balance − reserved for fixed) ÷ days left, today included | `null` with neither a budget nor income |
 | Unusual category | this month so far > 1.25 × the average of the same days in the last 3 months, **and** the excess is at least 5% of all expenses | needs 2 past months with data |
 | Recurring charge | same merchant, at least 3 charges 25–35 days apart, amounts within 10% of their median, last one at most 40 days ago | — |
 | Card use | amount owed ÷ limit, per card and overall; a credit balance counts as 0 | — |
@@ -39,6 +39,16 @@ and expenses, as `add-credit-cards` defines. Percentages have one decimal.
 Worked example for the projection: day 10 of 30, variable spending 6,000, usual rate 400,
 fixed commitment 9,000 of which 5,000 is posted. Current rate 600, w = 1/3, expected rate
 466.67. Projection = 6,000 + 466.67 × 20 + 9,000 = **24,333.33**.
+
+## Card charges the bank announces
+An alert for a card's interest or late fee is stored as an expense, and the card
+calculator estimates the same charge. The alert replaces the estimate:
+- An alert belongs to the cycle that closed at most 5 days before it, or else to the open one.
+- Announced interest replaces the estimated interest. An announced fee replaces the late and
+  over-limit fees. Loan interest stays estimated: banks do not announce it apart.
+- `cardCosts` leaves the replaced part out, because the transaction already counts as an expense.
+- It is recognized by the name the alert gives (`shared/bank-charge.ts`). A yearly fee is an
+  ordinary expense.
 
 ## Contract: `GET /api/insights/summary?startDate&endDate`
 ```jsonc
@@ -63,6 +73,8 @@ fixed commitment 9,000 of which 5,000 is posted. Current rate 600, w = 1/3, expe
 ```
 - `budget` and `forecast` are `null` outside the current month. `budget` is masked as in
   `GET /api/budgets/current` when the wallet hides it from members; `forecast` is then `null`.
+- `forecast.safeToSpendPerDay` is `null` only without a budget **and** without income.
+- `budget.percentUsed` is `null` too when hidden: with `spent` it would reveal the total.
 - `upcoming` holds fixed expenses not yet posted this month and card payments due in the
   next 30 days (`kind: "card"`). At most 10, earliest first, undated last.
 - `categories` holds all with spending; `topMerchants` at most 5; `recent` the 4 latest transactions of the period, as the list returns them.
@@ -81,6 +93,24 @@ Tokens are estimated as characters ÷ 4 when the provider does not report them.
 
 Instructions come first and never change within a day; the date and the user's data come
 last. Providers that reuse a repeated prompt start can then do so.
+
+## Notes from building
+- **Two calls win over a retry.** When the first analysis call was a lookup and the text of the
+  second fails the figure check, there is no third call: the text built from the figures is stored.
+- **The assistant withholds a sentence** when it has a figure or date that is not in the data. A
+  figure only the user wrote may be repeated in a question, never confirmed in an answer. The
+  check runs sentence by sentence so that answers still stream.
+- **`propose_transaction` is offered only when the message has an amount that can be paid**, not
+  a number of days or a percentage. The draft takes the currency written beside the amount, and
+  code writes the reply after a proposal.
+- **An email that gives orders to the model always gets `needsReview`.** The orders are removed
+  before the model reads it.
+- **Gmail reading position.** `historyId` is kept across runs and renewals. A mailbox feeds only
+  the last wallet that linked it, and linking a different mailbox ends the old run. When Google no
+  longer has the position (404), recent messages are read instead: 30 days, at most 200.
+- **The weekly restart of the Gmail workflow was broken** before this change: `ContinueAsNew` was
+  caught as an error, so a mailbox stopped syncing after 7 days or 5,000 events. A replay test
+  covers it.
 
 ## Review checklist for the final pass
 Tenant scope · input validated · errors in the standard shape · nothing private in logs ·

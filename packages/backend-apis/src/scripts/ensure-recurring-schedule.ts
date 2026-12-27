@@ -21,10 +21,7 @@ function withDeadline<T>(promise: Promise<T>, ms: number): Promise<T> {
       () => reject(new Error(`ensure-recurring-schedule: timed out after ${ms}ms`)),
       ms,
     );
-    promise.then(
-      (value) => { clearTimeout(timer); resolve(value); },
-      (err) => { clearTimeout(timer); reject(err); },
-    );
+    void promise.then(resolve, reject).finally(() => clearTimeout(timer));
   });
 }
 
@@ -33,7 +30,7 @@ withDeadline(ensureRecurringSchedule(), DEADLINE_MS)
     logger.info('ensure-recurring-schedule: done');
     process.exit(0);
   })
-  .catch((err) => {
-    logger.error('ensure-recurring-schedule: failed', { error: err?.message ?? String(err) });
+  .catch((err: unknown) => {
+    logger.error('ensure-recurring-schedule: failed', { error: err instanceof Error ? err.message : String(err) });
     process.exit(1);
   });

@@ -13,7 +13,7 @@
  * The workflow is triggered as a child workflow from emailProcessingWorkflow
  * and can also be triggered directly via the pipeline API.
  */
-import { proxyActivities, log, workflowInfo } from '@temporalio/workflow';
+import { patched, proxyActivities, log, workflowInfo } from '@temporalio/workflow';
 
 import type { PipelineActivities } from '../infrastructure/temporal/activities/pipeline.activities';
 import {
@@ -51,8 +51,7 @@ export async function transactionPipelineWorkflow(
 ): Promise<TransactionPipelineResult> {
   log.info('Starting transaction pipeline', {
     userId: input.userId,
-    emailId: input.emailId,
-    subject: input.subject
+    emailId: input.emailId
   });
 
   // ── Step 1: Classify ────────────────────────────────────────────────────
@@ -72,7 +71,13 @@ export async function transactionPipelineWorkflow(
     type: classification.transactionType
   });
 
-  if (!classification.isTransaction || classification.confidence < CLASSIFICATION_CONFIDENCE_THRESHOLD) {
+  // A doubtful transaction is stored for the user to review. Runs that began before this
+  // rule stopped here, and must replay the same way.
+  const goesOn =
+    classification.isTransaction &&
+    (classification.confidence >= CLASSIFICATION_CONFIDENCE_THRESHOLD || patched('store-doubtful-transactions'));
+
+  if (!goesOn) {
     log.info('Email is not a transaction — stopping pipeline', {
       emailId: input.emailId,
       isTransaction: classification.isTransaction,
@@ -101,9 +106,6 @@ export async function transactionPipelineWorkflow(
 
   log.info('Extraction result', {
     emailId: input.emailId,
-    merchant: rawData.merchant,
-    amount: rawData.amount,
-    currency: rawData.currency,
     confidence: rawData.confidence
   });
 
@@ -121,8 +123,6 @@ export async function transactionPipelineWorkflow(
   log.info(stored.isDuplicate ? 'Transaction skipped — duplicate detected' : 'Transaction stored', {
     emailId: input.emailId,
     transactionId: stored.transactionId,
-    merchant: stored.merchant,
-    amount: stored.amount,
     duplicateReason: stored.duplicateReason
   });
 

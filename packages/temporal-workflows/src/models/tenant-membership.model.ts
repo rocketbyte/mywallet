@@ -23,7 +23,7 @@ export interface TenantMembershipInterface extends Document {
 }
 
 const TenantMembershipSchema = new Schema<TenantMembershipInterface>({
-  tenantId: { type: Schema.Types.ObjectId, ref: 'Tenant', required: true, index: true },
+  tenantId: { type: Schema.Types.ObjectId, ref: 'Tenant', required: true },
   userId: { type: Schema.Types.ObjectId, ref: 'User', required: true, index: true },
   role: { type: String, enum: ['member'], default: 'member', required: true },
   status: { type: String, enum: ['active', 'pending'], default: 'active', required: true },

@@ -18,6 +18,12 @@ data:
   # CORS allowlist (comma-separated frontend origins)
   CORS_ALLOWED_ORIGINS: {{ .Values.app.cors.allowedOrigins | quote }}
 
+  # Proxies between the internet and the API, for the client address in rate limits
+  TRUST_PROXY_HOPS: {{ .Values.app.trustProxyHops | quote }}
+
+  # Timezone of tenants that have not chosen one
+  DEFAULT_TENANT_TZ: {{ .Values.app.defaultTimezone | quote }}
+
   # MongoDB configuration
   MONGODB_HOST: {{ include "mywallet.mongodb.fullname" . | quote }}
   MONGODB_PORT: {{ .Values.mongodb.service.port | quote }}
@@ -38,7 +44,4 @@ data:
   OPENAI_MODEL: {{ .Values.app.ai.model | quote }}
   # Chat-only override; falls back to OPENAI_MODEL when unset.
   CHAT_MODEL: {{ .Values.app.ai.chatModel | quote }}
-
-  # DB provider — 'mongodb' or 'prisma' (Supabase)
-  # Credentials (DATABASE_URL, DIRECT_URL) are in the secret
-  DB_PROVIDER: {{ .Values.app.db.provider | quote }}
+  CHAT_DAILY_TOKEN_LIMIT: {{ .Values.app.ai.chatDailyTokenLimit | quote }}

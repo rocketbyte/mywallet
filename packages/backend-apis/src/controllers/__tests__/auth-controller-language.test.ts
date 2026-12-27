@@ -7,31 +7,19 @@
  * Run with:
  *   npx tsx --test packages/backend-apis/src/controllers/__tests__/auth-controller-language.test.ts
  */
-import 'reflect-metadata';
 import { after, before, beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import type { Request, Response } from 'express';
-import mongoose from 'mongoose';
-import { MongoMemoryServer } from 'mongodb-memory-server';
-
-import { AuthController } from '../auth.controller';
+import { startTestApi, type TestApi } from '../../__tests__/support/test-api';
 import { User } from '../../../../temporal-workflows/src/models';
 
-// Neither getMe nor updateMe touch the email-provider registry.
-const controller = new AuthController({} as never);
-
-let mongod: MongoMemoryServer;
+let api: TestApi;
 
 before(async () => {
-  mongod = await MongoMemoryServer.create();
-  await mongoose.connect(mongod.getUri());
+  api = await startTestApi();
 });
 
-after(async () => {
-  await mongoose.disconnect();
-  await mongod.stop();
-});
+after(() => api.stop());
 
 beforeEach(async () => {
   await User.deleteMany({});
@@ -48,32 +36,19 @@ async function seedUser(language?: string) {
   return String(doc._id);
 }
 
-/** Minimal Express req/res doubles that capture status + json. */
-function fakeReqRes(userId: string, body?: unknown) {
-  const req = { user: { id: userId, provider: 'firebase' }, body } as unknown as Request;
-  const captured: { status: number; body: any } = { status: 200, body: undefined };
-  const res = {
-    status(code: number) { captured.status = code; return this; },
-    json(payload: unknown) { captured.body = payload; return this; },
-  } as unknown as Response;
-  return { req, res, captured };
-}
-
 test('GET /me omits language when the user has never chosen one', async () => {
   const id = await seedUser();
-  const { req, res, captured } = fakeReqRes(id);
-  await controller.getMe(req, res);
-  assert.equal(captured.status, 200);
-  assert.equal(captured.body.user.language, undefined);
+  const { status, body } = await api.call('GET', '/me', undefined, { user: id });
+  assert.equal(status, 200);
+  assert.equal(body.user.language, undefined);
 });
 
 test('PATCH /me persists a supported language and returns the updated user', async () => {
   const id = await seedUser();
-  const { req, res, captured } = fakeReqRes(id, { language: 'es' });
-  await controller.updateMe(req, res);
+  const { status, body } = await api.call('PATCH', '/me', { language: 'es' }, { user: id });
 
-  assert.equal(captured.status, 200);
-  assert.equal(captured.body.user.language, 'es');
+  assert.equal(status, 200);
+  assert.equal(body.user.language, 'es');
 
   const stored = await User.findById(id).lean();
   assert.equal(stored!.language, 'es');
@@ -81,24 +56,21 @@ test('PATCH /me persists a supported language and returns the updated user', asy
 
 test('GET /me round-trips a stored language', async () => {
   const id = await seedUser('es');
-  const { req, res, captured } = fakeReqRes(id);
-  await controller.getMe(req, res);
-  assert.equal(captured.body.user.language, 'es');
+  const { body } = await api.call('GET', '/me', undefined, { user: id });
+  assert.equal(body.user.language, 'es');
 });
 
 test('PATCH /me rejects an unsupported language with 400 and persists nothing', async () => {
   const id = await seedUser('en');
-  const { req, res, captured } = fakeReqRes(id, { language: 'fr' });
-  await controller.updateMe(req, res);
+  const { status } = await api.call('PATCH', '/me', { language: 'fr' }, { user: id });
 
-  assert.equal(captured.status, 400);
+  assert.equal(status, 400);
   const stored = await User.findById(id).lean();
   assert.equal(stored!.language, 'en', 'rejected update left the prior value intact');
 });
 
 test('PATCH /me with no language field is a 400', async () => {
   const id = await seedUser();
-  const { req, res, captured } = fakeReqRes(id, {});
-  await controller.updateMe(req, res);
-  assert.equal(captured.status, 400);
+  const { status } = await api.call('PATCH', '/me', {}, { user: id });
+  assert.equal(status, 400);
 });

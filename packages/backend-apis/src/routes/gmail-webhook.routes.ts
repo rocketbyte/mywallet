@@ -1,9 +1,10 @@
 import { Router } from 'express';
+import { route } from '../http/route';
+import { GmailUserParams, LinkGmailSchema, PubSubMessageSchema } from '../types/gmail.types';
 import { GmailWebhookController } from '../controllers/gmail-webhook.controller';
 import { gmailProvider } from '../providers';
 import { requirePubSubOIDC } from '../middleware/pubsub-auth';
-import { requireAdminKey } from '../middleware/admin-auth';
-import { publicEndpointLimiter } from '../middleware/rate-limit';
+import { WEBHOOK_LIMIT, limitPerMinute } from '../middleware/rate-limit';
 
 const router = Router();
 const controller = new GmailWebhookController(gmailProvider);
@@ -53,7 +54,17 @@ const controller = new GmailWebhookController(gmailProvider);
  *       500:
  *         $ref: '#/components/responses/ServerError'
  */
-router.post('/webhook', publicEndpointLimiter, requirePubSubOIDC, (req, res) => controller.handleWebhook(req, res));
+route(
+  router,
+  'post',
+  '/webhook',
+  {
+    access: 'public',
+    before: [limitPerMinute(WEBHOOK_LIMIT), requirePubSubOIDC],
+    body: PubSubMessageSchema,
+  },
+  controller.handleWebhook.bind(controller),
+);
 
 /**
  * @openapi
@@ -101,7 +112,13 @@ router.post('/webhook', publicEndpointLimiter, requirePubSubOIDC, (req, res) => 
  *       500:
  *         $ref: '#/components/responses/ServerError'
  */
-router.post('/link', requireAdminKey, (req, res) => controller.linkAccount(req, res));
+route(
+  router,
+  'post',
+  '/link',
+  { access: 'admin', body: LinkGmailSchema },
+  controller.linkAccount.bind(controller),
+);
 
 /**
  * @openapi
@@ -130,7 +147,7 @@ router.post('/link', requireAdminKey, (req, res) => controller.linkAccount(req, 
  */
 // Registered before `/unlink/:userId` so the literal "me" is not captured by the
 // admin-gated param route.
-router.delete('/unlink/me', (req, res) => controller.unlinkMe(req, res));
+route(router, 'delete', '/unlink/me', { access: 'user' }, controller.unlinkMe.bind(controller));
 
 /**
  * @openapi
@@ -162,7 +179,13 @@ router.delete('/unlink/me', (req, res) => controller.unlinkMe(req, res));
  *       500:
  *         $ref: '#/components/responses/ServerError'
  */
-router.delete('/unlink/:userId', requireAdminKey, (req, res) => controller.unlinkAccount(req, res));
+route(
+  router,
+  'delete',
+  '/unlink/:userId',
+  { access: 'admin', params: GmailUserParams },
+  controller.unlinkAccount.bind(controller),
+);
 
 /**
  * @openapi
@@ -244,8 +267,14 @@ router.delete('/unlink/:userId', requireAdminKey, (req, res) => controller.unlin
  *       500:
  *         $ref: '#/components/responses/ServerError'
  */
-router.get('/status/me', (req, res) => controller.getMyStatus(req, res));
+route(router, 'get', '/status/me', { access: 'user' }, controller.getMyStatus.bind(controller));
 
-router.get('/status/:userId', requireAdminKey, (req, res) => controller.getStatus(req, res));
+route(
+  router,
+  'get',
+  '/status/:userId',
+  { access: 'admin', params: GmailUserParams },
+  controller.getStatus.bind(controller),
+);
 
 export default router;

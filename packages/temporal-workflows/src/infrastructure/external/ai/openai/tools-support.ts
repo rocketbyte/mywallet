@@ -15,7 +15,8 @@
  * has no experimentalDecorators) can import it without pulling in the
  * tsyringe-decorated gateway class.
  */
-export function isToolsUnsupportedError(err: any): boolean {
-  const status = err?.status ?? err?.response?.status;
+export function isToolsUnsupportedError(err: unknown): boolean {
+  const failure = err as { status?: number; response?: { status?: number } } | undefined;
+  const status = failure?.status ?? failure?.response?.status;
   return status === 400 || status === 404 || status === 422;
 }

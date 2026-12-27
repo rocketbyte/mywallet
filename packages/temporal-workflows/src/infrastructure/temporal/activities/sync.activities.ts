@@ -4,18 +4,17 @@
  */
 import { Context } from '@temporalio/activity';
 import { DependencyContainer } from 'tsyringe';
-import { Connection } from 'mongoose';
 
 // Application Interfaces
 import { MailSyncGatewayInterface } from '../../../application/interfaces/gateways/mail-sync-gateway.interface';
 
 // Domain Models (Mongoose)
-import { GmailAccount } from '../../../models/gmail-account.model';
+import type { UpdateQuery } from 'mongoose';
+import { GmailAccount, type GmailAccountInterface } from '../../../models/gmail-account.model';
 import { Email } from '../../../models/email.model';
 
 // Shared Types
 import {
-  RefreshGmailTokenInput,
   RefreshGmailTokenOutput,
   RefreshGmailTokenWithContextInput,
   RenewGmailWatchInput,
@@ -23,11 +22,41 @@ import {
   FetchGmailChangesInput,
   FetchGmailChangesOutput,
   SaveGmailAccountInput,
+  SaveGmailAccountOutput,
   UpdateGmailAccountInput,
-  GetGmailAccountInput,
   DeactivateGmailAccountInput
 } from '../../../shared/types';
 import { TOKEN_REFRESH_CONFIG } from '../../../shared/constants';
+import { describeError } from '../../../shared/describe-error';
+import {
+  decryptCredential,
+  encryptCredential,
+  needsEncryption,
+} from '../../security/credential-cipher';
+
+/**
+ * Stores under the key in use any credential of the account that is not: one saved
+ * before encryption existed, or under a key that has been replaced.
+ */
+async function encryptStoredCredentials(userId: string): Promise<void> {
+  const account = await GmailAccount.findOne({ userId }).select('+refreshToken +currentAccessToken').lean();
+  if (!account) return;
+  for (const field of ['refreshToken', 'currentAccessToken'] as const) {
+    const stored = account[field];
+    if (!stored || !needsEncryption(stored)) continue;
+    // Matching on the old value keeps a credential that was replaced meanwhile.
+    await GmailAccount.updateOne(
+      { userId, [field]: stored },
+      { $set: { [field]: encryptCredential(userId, decryptCredential(userId, stored)) } },
+    );
+  }
+}
+
+/** The account's own credential wins: linking again replaces it while the workflow runs. */
+async function currentRefreshToken(userId: string, fromWorkflow: string): Promise<string> {
+  const account = await GmailAccount.findOne({ userId }).select('+refreshToken').lean();
+  return decryptCredential(userId, account?.refreshToken ?? fromWorkflow);
+}
 
 /**
  * Create Sync Activities using DI Container
@@ -36,35 +65,8 @@ import { TOKEN_REFRESH_CONFIG } from '../../../shared/constants';
  */
 export function createSyncActivities(container: DependencyContainer) {
   const mailSyncGateway = container.resolve<MailSyncGatewayInterface>('MailSyncGatewayInterface');
-  // Resolve MongoConnection to ensure it's loaded, but don't force a type assignment since Mongoose handles it globally
-  container.resolve('MongoConnection');
 
   return {
-    /**
-     * Refresh Gmail Access Token (basic, always refreshes)
-     */
-    async refreshGmailToken(input: RefreshGmailTokenInput): Promise<RefreshGmailTokenOutput> {
-      Context.current().heartbeat({ userId: input.userId });
-      console.log(`[Activity] Refreshing token for user: ${input.userId}`);
-
-      const result = await mailSyncGateway.refreshAccessToken({
-        userId: input.userId,
-        refreshToken: input.refreshToken
-      });
-
-      // Persist to database so the access token survives worker restarts
-      await GmailAccount.findOneAndUpdate(
-        { userId: input.userId },
-        {
-          currentAccessToken: result.accessToken,
-          accessTokenExpiresAt: result.expiresAt,
-          lastError: null
-        }
-      );
-
-      return result;
-    },
-
     /**
      * Proactively check if the current access token needs refreshing and,
      * if so, fetch a new one from Google.
@@ -73,6 +75,9 @@ export function createSyncActivities(container: DependencyContainer) {
      * workflow. It:
      *  - Skips the OAuth call when the token still has adequate time remaining
      *    (unless `forceRefresh` is set, e.g. after a forceTokenRefresh signal).
+     *  - Reads the refresh token from the account, so linking the mailbox again takes
+     *    effect without restarting the workflow.
+     *  - Returns the access token encrypted: the result stays in workflow history.
      *  - Always persists the updated token and expiry to MongoDB so worker
      *    restarts can resume without re-authenticating.
      *  - Propagates `invalid_grant` and similar revocation errors verbatim so
@@ -85,6 +90,7 @@ export function createSyncActivities(container: DependencyContainer) {
       input: RefreshGmailTokenWithContextInput
     ): Promise<RefreshGmailTokenOutput> {
       Context.current().heartbeat({ userId: input.userId });
+      await encryptStoredCredentials(input.userId);
 
       if (!input.forceRefresh) {
         // Check if existing token is still valid with enough buffer
@@ -116,14 +122,15 @@ export function createSyncActivities(container: DependencyContainer) {
       // Call the OAuth endpoint — let revocation errors propagate naturally
       const result = await mailSyncGateway.refreshAccessToken({
         userId: input.userId,
-        refreshToken: input.refreshToken
+        refreshToken: await currentRefreshToken(input.userId, input.refreshToken)
       });
+      const accessToken = encryptCredential(input.userId, result.accessToken);
 
       // Persist fresh token and clear any previous errors
       await GmailAccount.findOneAndUpdate(
         { userId: input.userId },
         {
-          currentAccessToken: result.accessToken,
+          currentAccessToken: accessToken,
           accessTokenExpiresAt: result.expiresAt,
           lastError: null
         }
@@ -134,7 +141,7 @@ export function createSyncActivities(container: DependencyContainer) {
         { userId: input.userId }
       );
 
-      return result;
+      return { ...result, accessToken };
     },
 
     /**
@@ -173,7 +180,7 @@ export function createSyncActivities(container: DependencyContainer) {
 
       const result = await mailSyncGateway.renewWatch({
         userId: input.userId,
-        accessToken: input.accessToken,
+        accessToken: decryptCredential(input.userId, input.accessToken),
         topicName: input.topicName
       });
 
@@ -182,10 +189,15 @@ export function createSyncActivities(container: DependencyContainer) {
         { userId: input.userId },
         {
           watchExpiration: result.expiration,
-          historyId: result.historyId,
           lastError: null,
           errorCount: 0
         }
+      );
+      // Where reading starts for a new mailbox. An older position stays: the changes
+      // since then have not been read.
+      await GmailAccount.updateOne(
+        { userId: input.userId, historyId: null },
+        { $set: { historyId: result.historyId } }
       );
 
       return result;
@@ -200,37 +212,32 @@ export function createSyncActivities(container: DependencyContainer) {
 
       const result = await mailSyncGateway.fetchChanges({
         userId: input.userId,
-        accessToken: input.accessToken,
+        accessToken: decryptCredential(input.userId, input.accessToken),
         startHistoryId: input.startHistoryId
       });
 
       // Save new messages to database with userId for tenant isolation
       for (const message of result.messages) {
-        try {
-          await Email.findOneAndUpdate(
-            {
-              userId: input.userId,
-              emailId: message.id
-            },
-            {
-              userId: input.userId,
-              emailId: message.id,
+        Context.current().heartbeat();
+        await Email.updateOne(
+          { userId: input.userId, emailId: message.id },
+          {
+            // Only on insert: a retry must not reopen an email already processed.
+            $setOnInsert: {
               threadId: message.threadId,
               from: message.from,
               to: message.to,
               subject: message.subject,
-              date: new Date(parseInt(message.internalDate)),
+              date: new Date(Number(message.internalDate)),
               body: message.body,
               snippet: message.snippet,
               fetchedAt: new Date(),
               fetchedBy: `gmail-sync-${input.userId}`,
               isProcessed: false
-            },
-            { upsert: true, new: true }
-          );
-        } catch (error) {
-          console.error(`Failed to save message ${message.id}:`, error);
-        }
+            }
+          },
+          { upsert: true }
+        );
       }
 
       // Update account with new history ID
@@ -243,36 +250,44 @@ export function createSyncActivities(container: DependencyContainer) {
         }
       );
 
-      return result;
+      // The workflow needs only the ids; email text stays out of its history.
+      return {
+        ...result,
+        messages: result.messages.map((message) => ({
+          ...message, from: '', to: '', subject: '', snippet: '', body: ''
+        }))
+      };
     },
 
     /**
      * Save Gmail Account
      */
-    async saveGmailAccount(input: SaveGmailAccountInput): Promise<void> {
+    async saveGmailAccount(input: SaveGmailAccountInput): Promise<SaveGmailAccountOutput> {
       Context.current().heartbeat({ userId: input.userId });
 
-      // Deactivate any other accounts sharing the same email so the webhook
-      // lookup always resolves to the most recently linked account.
-      await GmailAccount.updateMany(
-        { email: input.email, userId: { $ne: input.userId } },
-        { isActive: false }
-      );
-
-      await GmailAccount.findOneAndUpdate(
+      const account = await GmailAccount.findOneAndUpdate(
         { userId: input.userId },
         {
-          userId: input.userId,
-          email: input.email,
-          refreshToken: input.refreshToken,
-          workflowId: input.workflowId,
-          pubSubTopicName: input.pubSubTopicName,
-          isActive: true
+          $set: {
+            email: input.email,
+            workflowId: input.workflowId,
+            pubSubTopicName: input.pubSubTopicName
+          },
+          // Linking writes these first. A run that continues must not bring an older
+          // credential back, nor reopen a mailbox that someone else linked since.
+          $setOnInsert: {
+            isActive: true,
+            refreshToken: encryptCredential(
+              input.userId,
+              decryptCredential(input.userId, input.refreshToken)
+            )
+          }
         },
-        { upsert: true, new: true }
+        { upsert: true, returnDocument: 'after' }
       );
 
       console.log(`[Activity] Saved Gmail account for user: ${input.userId}`);
+      return { historyId: account?.historyId };
     },
 
     /**
@@ -281,9 +296,15 @@ export function createSyncActivities(container: DependencyContainer) {
     async updateGmailAccount(input: UpdateGmailAccountInput): Promise<void> {
       Context.current().heartbeat({ userId: input.userId });
 
-      const updateFields: any = {};
+      const updateFields: Partial<GmailAccountInterface> = {};
+      const operation: UpdateQuery<GmailAccountInterface> = { $set: updateFields };
 
-      if (input.accessToken) updateFields.currentAccessToken = input.accessToken;
+      if (input.accessToken) {
+        updateFields.currentAccessToken = encryptCredential(
+          input.userId,
+          decryptCredential(input.userId, input.accessToken)
+        );
+      }
       if (input.accessTokenExpiresAt) updateFields.accessTokenExpiresAt = input.accessTokenExpiresAt;
       if (input.watchExpiration) updateFields.watchExpiration = input.watchExpiration;
       if (input.historyId) updateFields.historyId = input.historyId;
@@ -291,31 +312,15 @@ export function createSyncActivities(container: DependencyContainer) {
       if (input.lastError !== undefined) updateFields.lastError = input.lastError;
       if (input.errorCount !== undefined) updateFields.errorCount = input.errorCount;
       if (input.totalEmailsSynced !== undefined) {
-        updateFields.$inc = { totalEmailsSynced: input.totalEmailsSynced };
+        operation.$inc = { totalEmailsSynced: input.totalEmailsSynced };
       }
 
       await GmailAccount.findOneAndUpdate(
         { userId: input.userId },
-        updateFields
+        operation
       );
 
       console.log(`[Activity] Updated Gmail account for user: ${input.userId}`);
-    },
-
-    /**
-     * Get Gmail Account
-     */
-    async getGmailAccount(input: GetGmailAccountInput) {
-      Context.current().heartbeat({ userId: input.userId });
-
-      const account = await GmailAccount.findOne({ userId: input.userId })
-        .select('+refreshToken +currentAccessToken');
-
-      if (!account) {
-        throw new Error(`Gmail account not found for user: ${input.userId}`);
-      }
-
-      return account.toObject();
     },
 
     /**
@@ -329,9 +334,9 @@ export function createSyncActivities(container: DependencyContainer) {
 
       if (account && account.currentAccessToken) {
         try {
-          await mailSyncGateway.stopWatch(account.currentAccessToken);
+          await mailSyncGateway.stopWatch(decryptCredential(input.userId, account.currentAccessToken));
         } catch (error) {
-          console.error('Failed to stop watch:', error);
+          console.error('Failed to stop watch:', describeError(error));
         }
       }
 

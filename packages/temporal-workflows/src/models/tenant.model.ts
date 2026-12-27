@@ -14,6 +14,8 @@ export interface TenantInterface extends Document {
   type: TenantType;
   name?: string;
   currency?: string;
+  /** IANA name. Unset until the owner chooses one; the server default applies. */
+  timezone?: string;
   budgetLimit?: number;
   notificationsEnabled?: boolean;
   emailSyncEnabled?: boolean;
@@ -24,10 +26,11 @@ export interface TenantInterface extends Document {
 }
 
 const TenantSchema = new Schema<TenantInterface>({
-  primaryUserId: { type: Schema.Types.ObjectId, ref: 'User', required: true, unique: true, index: true },
+  primaryUserId: { type: Schema.Types.ObjectId, ref: 'User', required: true, unique: true },
   type: { type: String, enum: ['individual', 'business'], default: 'individual', required: true },
   name: { type: String },
   currency: { type: String, default: 'USD' },
+  timezone: { type: String },
   budgetLimit: { type: Number, default: 0 },
   notificationsEnabled: { type: Boolean, default: true },
   emailSyncEnabled: { type: Boolean, default: false },

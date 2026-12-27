@@ -76,7 +76,7 @@ const UserIdentitySchema = new Schema<UserIdentity>({
 }, { _id: false });
 
 const UserSchema = new Schema<UserInterface>({
-  authUid: { type: String, required: true, unique: true, index: true },
+  authUid: { type: String, required: true, unique: true },
   identities: { type: [UserIdentitySchema], default: [] },
   email: { type: String, required: true, lowercase: true, trim: true, index: true },
   displayName: { type: String },

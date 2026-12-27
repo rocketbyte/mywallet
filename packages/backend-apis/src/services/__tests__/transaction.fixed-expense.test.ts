@@ -13,6 +13,7 @@ import assert from 'node:assert/strict';
 import mongoose from 'mongoose';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 
+import { SpendingService } from '../spending.service';
 import { TransactionService, FixedExpenseOnIncomeError } from '../transaction.service';
 import { Transaction } from '../../../../temporal-workflows/src/models';
 
@@ -127,7 +128,7 @@ test('getBalance.variableExpenses excludes fixed and respects the date range', a
   await inRange(12, { amount: 50, transactionType: 'credit', isFixedExpense: false }); // income -> excluded from debits
   await inRange(20, { amount: 999, isFixedExpense: false, transactionDate: new Date(2026, 6, 5) }); // July -> out of range
 
-  const balance = await service.getBalance(USER, { startDate: '2026-06-01', endDate: '2026-06-30' });
+  const balance = await new SpendingService().getBalance(USER, { startDate: '2026-06-01', endDate: '2026-06-30' });
   assert.equal(balance.debits, 1800, 'all June expenses');
   assert.equal(balance.variableExpenses, 600, 'June non-fixed expenses only');
 });

@@ -1,4 +1,6 @@
 import { Router } from 'express';
+import { route } from '../http/route';
+import { PipelineEmailParams, PipelineStepParams, PipelineStepSchema } from '../types/workflow.types';
 import {
   listPipelineSteps,
   getPipelineStep,
@@ -30,7 +32,7 @@ const router = Router();
  *       500:
  *         $ref: '#/components/responses/ServerError'
  */
-router.get('/steps', listPipelineSteps);
+route(router, 'get', '/steps', { access: 'admin' }, listPipelineSteps);
 
 /**
  * @openapi
@@ -62,7 +64,13 @@ router.get('/steps', listPipelineSteps);
  *       500:
  *         $ref: '#/components/responses/ServerError'
  */
-router.get('/steps/:stepKey', getPipelineStep);
+route(
+  router,
+  'get',
+  '/steps/:stepKey',
+  { access: 'admin', params: PipelineStepParams },
+  getPipelineStep,
+);
 
 /**
  * @openapi
@@ -138,7 +146,13 @@ router.get('/steps/:stepKey', getPipelineStep);
  *       500:
  *         $ref: '#/components/responses/ServerError'
  */
-router.put('/steps/:stepKey', upsertPipelineStep);
+route(
+  router,
+  'put',
+  '/steps/:stepKey',
+  { access: 'admin', params: PipelineStepParams, body: PipelineStepSchema },
+  upsertPipelineStep,
+);
 
 /**
  * @openapi
@@ -198,6 +212,12 @@ router.put('/steps/:stepKey', upsertPipelineStep);
  *       500:
  *         $ref: '#/components/responses/ServerError'
  */
-router.post('/run/:emailId', runPipelineForEmail);
+route(
+  router,
+  'post',
+  '/run/:emailId',
+  { access: 'owner', params: PipelineEmailParams },
+  runPipelineForEmail,
+);
 
 export default router;

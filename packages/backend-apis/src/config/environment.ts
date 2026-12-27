@@ -2,26 +2,25 @@ import * as dotenv from 'dotenv';
 import * as path from 'path';
 
 const envPath = path.resolve(process.cwd(), '../../.env');
-console.log('Loading .env from:', envPath);
-const result = dotenv.config({ path: envPath });
-
-if (result.error) {
-  console.warn('Warning: Could not load .env file:', result.error.message);
-  console.log('Trying alternative path...');
-  dotenv.config({ path: path.resolve(process.cwd(), '.env') });
-}
-
-console.log('Environment loaded. GMAIL_CLIENT_ID:', process.env.GMAIL_CLIENT_ID ? 'SET' : 'NOT SET');
-console.log('Environment loaded. GMAIL_REDIRECT_URI:', process.env.GMAIL_REDIRECT_URI || 'NOT SET');
+if (dotenv.config({ path: envPath }).error) dotenv.config();
 
 const nodeEnv = process.env.NODE_ENV || 'development';
 const isProduction = nodeEnv === 'production';
+
+function positiveInteger(value: string | undefined, fallback: number): number {
+  const number = Number(value);
+  return Number.isInteger(number) && number > 0 ? number : fallback;
+}
 
 export const config = {
   nodeEnv,
   isProduction,
   port: parseInt(process.env.PORT || '3000', 10),
 
+  // How many proxies in front of the API may be trusted to report the client's
+  // address. One (the ingress) in production, none in development.
+  trustProxyHops: parseInt(process.env.TRUST_PROXY_HOPS || (isProduction ? '1' : '0'), 10),
+  mongodbUri: process.env.MONGODB_URI || '',
   temporal: {
     address: process.env.TEMPORAL_ADDRESS || 'localhost:7233',
     namespace: process.env.TEMPORAL_NAMESPACE || 'default',
@@ -53,20 +52,15 @@ export const config = {
     apiKey: process.env.ADMIN_API_KEY || '',
   },
 
-  // Google Pub/Sub push delivers a Google-signed OIDC token; we verify its
-  // audience (and optionally the pushing service account) before processing a
-  // webhook. Required in production — see the fail-fast check below.
+  // Google Pub/Sub push delivers a Google-signed OIDC token; its audience and the
+  // service account that sent it are checked before a webhook is processed.
   pubsub: {
     verificationAudience: process.env.PUBSUB_VERIFICATION_AUDIENCE || '',
     serviceAccountEmail: process.env.PUBSUB_SERVICE_ACCOUNT_EMAIL || '',
   },
 
-  // Request-body caps. Decompressed cap defends against gzip-bomb DoS.
-  bodyLimits: {
-    json: process.env.MAX_JSON_BYTES || '256kb',
-    maxDecompressedBytes: parseInt(process.env.MAX_DECOMPRESSED_BYTES || `${1024 * 1024}`, 10),
-  },
-
+  // Largest request body, measured after decompression.
+  maxJsonBytes: process.env.MAX_JSON_BYTES || '256kb',
   docs: {
     user: process.env.DOCS_USER || '',
     password: process.env.DOCS_PASSWORD || ''
@@ -92,26 +86,38 @@ export const config = {
     // Chat uses its own model so the worker pipeline (OPENAI_MODEL) and
     // the chat endpoint can be tuned independently.
     chatModel: process.env.CHAT_MODEL || process.env.OPENAI_MODEL || 'groq/gpt-oss-120b',
+    // Tokens, in and out, a tenant may use in the chat in one of its days.
+    chatDailyTokenLimit: positiveInteger(process.env.CHAT_DAILY_TOKEN_LIMIT, 200_000),
   },
 };
 
-if (config.isProduction && !config.pubsub.verificationAudience) {
-  // Opt-in for now: warn loudly rather than blocking boot. While unset the Gmail
-  // webhook stays unverified — anyone who knows the URL can spoof Pub/Sub
-  // notifications. Set PUBSUB_VERIFICATION_AUDIENCE to enforce. Making this a
-  // hard requirement in production is tracked as a follow-up change
-  // (enforce-pubsub-webhook-oidc).
-  console.warn(
-    '[security] PUBSUB_VERIFICATION_AUDIENCE is not set — the Gmail webhook is ' +
-    'UNVERIFIED. Set it so the webhook can verify Google-signed OIDC push tokens.'
-  );
+/**
+ * Settings that protect data or verify a caller. Development works without them, so
+ * production refuses to start instead of running unprotected.
+ */
+const REQUIRED_IN_PRODUCTION = [
+  'MONGODB_URI',
+  'TOKEN_ENCRYPTION_KEY',
+  'PUBSUB_VERIFICATION_AUDIENCE',
+  'PUBSUB_SERVICE_ACCOUNT_EMAIL',
+  'FIREBASE_PROJECT_ID',
+  'FIREBASE_CLIENT_EMAIL',
+  'FIREBASE_PRIVATE_KEY',
+];
+
+/** Throws an error that names every protection setting production lacks. */
+export function assertProductionSettings(env: NodeJS.ProcessEnv = process.env): void {
+  if (env.NODE_ENV !== 'production') return;
+  const missing = REQUIRED_IN_PRODUCTION.filter((name) => !env[name]?.trim());
+  if (missing.length > 0) {
+    throw new Error(`Refusing to start in production. Missing settings: ${missing.join(', ')}`);
+  }
+  if (env.AUTH_BYPASS === 'true') {
+    throw new Error('Refusing to start in production. AUTH_BYPASS turns off sign-in; unset it');
+  }
 }
 
 if (!config.litellm.baseURL || !config.litellm.apiKey) {
-  // Don't crash — chat is one feature among many — but warn loudly so the
-  // mismatch is obvious if someone hits POST /api/chat.
-  console.warn(
-    '[chat] LiteLLM not fully configured. Set LITELLM_BASE_URL and LITELLM_API_KEY ' +
-    '(same values the temporal worker uses). Chat requests will fail until both are present.'
-  );
+  // The assistant is one feature among many, so this does not stop the server.
+  console.warn('[chat] Set LITELLM_BASE_URL and LITELLM_API_KEY; the assistant fails without them.');
 }

@@ -19,7 +19,7 @@ export interface WatchedSenderInterface extends Document {
 }
 
 const WatchedSenderSchema = new Schema<WatchedSenderInterface>({
-  userId: { type: String, required: true, index: true },
+  userId: { type: String, required: true },
   value: { type: String, required: true },
   kind: { type: String, enum: ['address', 'domain'], required: true },
   source: { type: String, enum: ['manual', 'backfill', 'onboarding'], required: true },

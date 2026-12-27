@@ -64,7 +64,7 @@ function buildContainer(opts: { note?: string; fail?: boolean; counter: { calls:
       extractStructuredData: async () => {
         opts.counter.calls++;
         if (opts.fail) throw new Error('AI gateway down');
-        return { data: { note: opts.note ?? 'monthly note' }, confidence: 1, tokensUsed: 5, rawResponse: {} };
+        return { data: { note: opts.note ?? 'monthly note' }, usage: { tokensIn: 5, tokensOut: 2, isEstimate: false } };
       },
       chatWithTools: async () => {
         throw new ToolsUnsupportedError('stub-model');
@@ -194,9 +194,9 @@ test('end-to-end: AI failure persists a failed row and still spends only the att
 
   const row = await MonthlyAnalysis.findOne({ userId }).lean();
   assert.ok(row);
-  assert.equal(row!.status, 'failed');
-  assert.equal(row!.note, '');
-  assert.match(row!.failureReason ?? '', /AI gateway down/);
+  assert.equal(row.status, 'failed');
+  assert.equal(row.note, '');
+  assert.match(row.failureReason ?? '', /AI gateway down/);
 });
 
 test('shouldSkipMonthlyNote truth table', () => {

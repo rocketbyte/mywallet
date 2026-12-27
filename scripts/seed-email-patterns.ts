@@ -117,7 +117,7 @@ async function seedEmailPatterns() {
         const result = await EmailPattern.findOneAndUpdate(
           { name: pattern.name },
           pattern,
-          { upsert: true, new: true }
+          { upsert: true, returnDocument: 'after' }
         );
 
         console.log(`✅ ${pattern.name} - ${result._id}`);

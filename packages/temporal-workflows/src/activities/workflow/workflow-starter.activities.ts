@@ -1,5 +1,6 @@
 import { Context } from '@temporalio/activity';
 import { Client } from '@temporalio/client';
+import { describeError } from '../../shared/describe-error';
 import {
   StartEmailProcessingWorkflowInput,
   StartEmailProcessingWorkflowOutput
@@ -66,7 +67,7 @@ export const createWorkflowStarterActivities = (temporalClient: Client) => {
           emailCount: input.emailIds.length
         };
       } catch (error) {
-        console.error(`[Activity] Failed to start email processing workflow:`, error);
+        console.error('[Activity] Failed to start email processing workflow:', describeError(error));
         throw error;
       }
     }

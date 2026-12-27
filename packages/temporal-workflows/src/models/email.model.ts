@@ -43,39 +43,28 @@ export interface EmailInterface extends Document {
 }
 
 const EmailSchema = new Schema<EmailInterface>({
-  userId: {
-    type: String,
-    required: true,
-    index: true
-  },
-  emailId: {
-    type: String,
-    required: true,
-    index: true  // Removed unique: true - will use compound unique index instead
-  },
-  threadId: {
-    type: String,
-    required: true,
-    index: true
-  },
+  userId: { type: String, required: true },
+  emailId: { type: String, required: true },
+  threadId: { type: String, required: true },
 
-  from: { type: String, required: true, index: true },
-  to: { type: String, required: true },
-  subject: { type: String, required: true },
-  date: { type: Date, required: true, index: true },
+  from: { type: String, required: true },
+  // An email may have no subject or text, which Mongoose does not accept as "required".
+  to: { type: String, default: '' },
+  subject: { type: String, default: '' },
+  date: { type: Date, required: true },
 
-  body: { type: String, required: true },
-  snippet: { type: String, required: true },
+  body: { type: String, default: '' },
+  snippet: { type: String, default: '' },
   rawHtml: { type: String },
 
-  isProcessed: { type: Boolean, default: false, index: true },
+  isProcessed: { type: Boolean, default: false },
   processedAt: { type: Date },
-  processingWorkflowId: { type: String, index: true },
+  processingWorkflowId: { type: String },
 
   matchedPatternId: { type: String },
   matchedPatternName: { type: String },
 
-  transactionId: { type: String, index: true },
+  transactionId: { type: String },
 
   processingError: { type: String },
   confidence: { type: Number, min: 0, max: 1 },
@@ -90,9 +79,10 @@ const EmailSchema = new Schema<EmailInterface>({
 // Compound unique index for per-tenant deduplication
 EmailSchema.index({ userId: 1, emailId: 1 }, { unique: true });
 
-// Compound indexes for efficient queries (with userId prefix for tenant isolation)
-EmailSchema.index({ userId: 1, isProcessed: 1, date: -1 });
-EmailSchema.index({ userId: 1, from: 1, isProcessed: 1 });
-EmailSchema.index({ subject: 'text', body: 'text' }); // Text search index
+// The list, with and without its status filter.
+EmailSchema.index({ userId: 1, date: -1, _id: -1 });
+EmailSchema.index({ userId: 1, isProcessed: 1, date: -1, _id: -1 });
+// Text search. The tenant comes first, so a search never reads another tenant's emails.
+EmailSchema.index({ userId: 1, subject: 'text', body: 'text' });
 
 export const Email = model<EmailInterface>('Email', EmailSchema);

@@ -20,6 +20,8 @@ export function getAiClient(): OpenAI {
   client = new OpenAI({
     apiKey: config.litellm.apiKey,
     baseURL: config.litellm.baseURL,
+    // One attempt per call, so that every one is counted.
+    maxRetries: 0,
     defaultHeaders: {
       'x-api-key': config.litellm.apiKey,
       'anthropic-version': '2023-06-01',
@@ -36,4 +38,3 @@ export function getAiClient(): OpenAI {
 }
 
 export const CHAT_MODEL = config.litellm.chatModel;
-export const CHAT_BASE_URL = config.litellm.baseURL;

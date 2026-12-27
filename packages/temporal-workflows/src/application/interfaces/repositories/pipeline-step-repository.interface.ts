@@ -7,16 +7,6 @@ export interface PipelineStepRepositoryInterface {
    * Throws PipelineStepInactiveError if found but inactive
    */
   getActiveStep(stepKey: string): Promise<PipelineStepConfig>;
-
-  /**
-   * Get all steps ordered by `order` field
-   */
-  getAllSteps(): Promise<PipelineStepConfig[]>;
-
-  /**
-   * Upsert a pipeline step (used by API and seed script)
-   */
-  upsert(data: Partial<PipelineStepConfig> & { stepKey: string; updatedBy?: string }): Promise<PipelineStepConfig>;
 }
 
 export class PipelineStepNotFoundError extends Error {

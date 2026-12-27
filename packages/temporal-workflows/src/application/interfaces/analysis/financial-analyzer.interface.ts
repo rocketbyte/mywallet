@@ -8,7 +8,7 @@
  */
 import { ToolDefinition } from '../gateways/ai-gateway.interface';
 
-export type AnalyzerKind = 'daily' | 'monthly' | string;
+export type AnalyzerKind = 'daily' | 'monthly';
 
 /**
  * One executed tool call, recorded on the persisted row's modelMeta for
@@ -42,6 +42,8 @@ export interface AnalysisToolInterface {
  */
 export interface AnalyzerRunOptions {
   heartbeat?: () => void;
+  /** How long to wait after a failed model call before the last one. */
+  pauseMs?: number;
 }
 
 export interface FinancialAnalyzerInterface<TContext, TResult> {
@@ -54,9 +56,9 @@ export interface FinancialAnalyzerInterface<TContext, TResult> {
  * activities resolve their analyzer by kind.
  */
 export class FinancialAnalyzerRegistry {
-  private readonly analyzers = new Map<AnalyzerKind, FinancialAnalyzerInterface<any, any>>();
+  private readonly analyzers = new Map<AnalyzerKind, FinancialAnalyzerInterface<unknown, unknown>>();
 
-  register(analyzer: FinancialAnalyzerInterface<any, any>): void {
+  register(analyzer: FinancialAnalyzerInterface<unknown, unknown>): void {
     if (this.analyzers.has(analyzer.kind)) {
       throw new Error(`Analyzer already registered for kind: ${analyzer.kind}`);
     }
@@ -68,7 +70,7 @@ export class FinancialAnalyzerRegistry {
     if (!analyzer) {
       throw new Error(`No analyzer registered for kind: ${kind}`);
     }
-    return analyzer;
+    return analyzer as FinancialAnalyzerInterface<TContext, TResult>;
   }
 
   kinds(): AnalyzerKind[] {

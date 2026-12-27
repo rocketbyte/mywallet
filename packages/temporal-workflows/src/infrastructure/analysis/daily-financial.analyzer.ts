@@ -1,28 +1,13 @@
-/**
- * Daily Financial Analyzer (Layer 3 — Interface Adapters)
- *
- * Strategy behind the `analyzeDailyContext` activity: renders the analyze_day
- * prompt (with the tenant's language directive), runs the bounded tool loop so
- * the model can drill into merchant history / prior summaries / budget, and
- * validates the structured report. Falls back to the single-shot
- * extractStructuredData path when the active model rejects tools, so the
- * provider fallback chain keeps working.
- */
+/** Writes the daily report: figures and anomalies from code, words from the model. */
 import { randomUUID } from 'node:crypto';
+import { z } from 'zod';
 
-import {
-  AIGatewayInterface,
-  ToolsUnsupportedError,
-} from '../../application/interfaces/gateways/ai-gateway.interface';
-import {
-  AnalysisToolCallRecord,
-  AnalyzerRunOptions,
-  FinancialAnalyzerInterface,
-} from '../../application/interfaces/analysis/financial-analyzer.interface';
+import { AIGatewayInterface } from '../../application/interfaces/gateways/ai-gateway.interface';
+import { AnalyzerRunOptions, FinancialAnalyzerInterface } from '../../application/interfaces/analysis/financial-analyzer.interface';
 import { PipelineStepRepositoryInterface } from '../../application/interfaces/repositories/pipeline-step-repository.interface';
-import { runToolLoop } from '../../application/analysis/tool-loop';
-import { parseJsonContent } from '../external/ai/openai/parse-json-content';
+import { generateReport } from '../../application/analysis/generate-report';
 import { DailyAnalysisAIResult, DailyAnalysisContext } from '../../shared/types';
+import { addDays } from '../../shared/calendar';
 import { PIPELINE_STEP_KEYS } from '../../shared/constants';
 import {
   emptyDayFullSummary,
@@ -30,8 +15,32 @@ import {
   languageDirectiveName,
   resolveAnalysisLanguage,
 } from '../../shared/analysis-i18n';
+import { renderTemplate } from '../../shared/render-template';
+import { anomalySuggestions, dailyFacts, dailyTextFromFigures } from './daily-facts';
 import { createDailyAnalysisTools } from './tools/daily.tools';
-import { renderTemplate } from './render-template';
+
+const MAX_SUGGESTIONS = 4;
+
+const text = z.string().trim().catch('');
+const SuggestionSchema = z.object({
+  id: z.string().min(1).catch(() => randomUUID()),
+  title: z.string().trim().min(1).transform((title) => title.slice(0, 96)),
+  body: z.string().trim().min(1),
+  urgency: z.enum(['info', 'warn', 'urgent']).catch('info'),
+  category: z.string().min(1).optional().catch(undefined),
+});
+const ReportSchema = z
+  .object({
+    summary: text.transform((summary) => summary.slice(0, 200)),
+    fullSummary: text,
+    suggestions: z
+      .array(z.unknown())
+      .catch([])
+      .transform((items) => items.flatMap((item) => SuggestionSchema.safeParse(item).data ?? [])),
+  })
+  .refine(({ summary, fullSummary }) => summary !== '' || fullSummary !== '');
+
+type Report = z.infer<typeof ReportSchema>;
 
 export class DailyFinancialAnalyzer
   implements FinancialAnalyzerInterface<DailyAnalysisContext, DailyAnalysisAIResult>
@@ -43,14 +52,10 @@ export class DailyFinancialAnalyzer
     private readonly pipelineStepRepo: PipelineStepRepositoryInterface
   ) {}
 
-  async analyze(
-    context: DailyAnalysisContext,
-    options?: AnalyzerRunOptions
-  ): Promise<DailyAnalysisAIResult> {
+  async analyze(context: DailyAnalysisContext, options?: AnalyzerRunOptions): Promise<DailyAnalysisAIResult> {
     const language = resolveAnalysisLanguage(context.language);
 
-    // Token discipline: a day with no transactions has nothing for the model
-    // to reason about — return the localized deterministic result, no AI call.
+    // A day without transactions leaves the model nothing to say.
     if (context.transactions.length === 0) {
       return {
         summary: emptyDaySummary(language),
@@ -61,107 +66,56 @@ export class DailyFinancialAnalyzer
     }
 
     const step = await this.pipelineStepRepo.getActiveStep(PIPELINE_STEP_KEYS.ANALYZE_DAY);
-
-    const userPrompt = renderTemplate(step.userPromptTemplate, {
-      today: new Date().toISOString().slice(0, 10),
+    const facts = dailyFacts(context);
+    const vars = {
+      language: languageDirectiveName(language),
+      facts_json: JSON.stringify(facts),
+      // Used by prompts seeded before `facts_json`, which an admin may have kept.
+      today: addDays(context.analysisDate, 1),
       analysis_date: context.analysisDate,
       currency: context.currency,
-      language: languageDirectiveName(language),
       transaction_count: String(context.transactions.length),
-      transactions_json: JSON.stringify(context.transactions),
+      transactions_json: JSON.stringify(facts.transactions),
       totals_income: String(context.totals.income),
       totals_expenses: String(context.totals.expenses),
       totals_net: String(context.totals.net),
       balance: String(context.balance),
-      budget_snapshot_json: JSON.stringify(context.budgetSnapshot),
+      budget_snapshot_json: JSON.stringify(facts.budget),
       days_remaining: String(context.budgetSnapshot?.daysRemainingInPeriod ?? ''),
       prior_summaries_json: JSON.stringify(context.priorSummaries),
+    };
+
+    const { report, toolCalls, tokensIn, tokensOut } = await generateReport<Report>(this.aiGateway, {
+      ...options,
+      caller: { userId: context.userId, feature: 'analyze_day' },
+      systemPrompt: renderTemplate(step.systemPrompt, vars),
+      userPrompt: renderTemplate(step.userPromptTemplate, vars),
+      temperature: step.temperature,
+      maxTokens: step.maxTokens,
+      tools: createDailyAnalysisTools(),
+      scope: { userId: context.userId },
+      facts: { ...facts, date: undefined },
+      parse: (answer) => ReportSchema.safeParse(answer).data ?? null,
+      textOf: ({ summary, fullSummary, suggestions }) =>
+        [summary, fullSummary, ...suggestions.flatMap(({ title, body }) => [title, body])].join('\n'),
     });
-    const systemPrompt = renderTemplate(step.systemPrompt, {
-      language: languageDirectiveName(language),
-    });
 
-    let raw: unknown = null;
-    let toolCalls: AnalysisToolCallRecord[] = [];
-    let tokensOut = 0;
-
-    try {
-      const loop = await runToolLoop(this.aiGateway, {
-        systemPrompt,
-        userPrompt,
-        tools: createDailyAnalysisTools(),
-        scope: { userId: context.userId },
-        temperature: step.temperature,
-        maxTokens: step.maxTokens,
-        heartbeat: options?.heartbeat,
-      });
-      toolCalls = loop.toolCalls;
-      tokensOut = loop.tokensUsed;
-      if (loop.content.trim()) {
-        try {
-          raw = parseJsonContent(loop.content);
-        } catch {
-          raw = null; // prose instead of JSON — retry below without tools
-        }
-      }
-      // Valid JSON but not the expected shape (e.g. leaked reasoning object)
-      // is as useless as prose — retry below without tools.
-      if (raw !== null) {
-        const d = raw as any;
-        const usable = typeof d?.summary === 'string' || typeof d?.fullSummary === 'string' || Array.isArray(d?.suggestions);
-        if (!usable) raw = null;
-      }
-    } catch (err) {
-      if (!(err instanceof ToolsUnsupportedError)) throw err;
-    }
-
-    // Single-shot fallback: the model has no tool support, the tool loop
-    // produced no visible answer (reasoning models can spend the whole token
-    // budget on hidden reasoning when tools inflate the conversation), or the
-    // answer was not JSON.
-    if (raw === null) {
-      toolCalls = [];
-      const result = await this.aiGateway.extractStructuredData({
-        systemPrompt,
-        userPrompt,
-        temperature: step.temperature,
-        maxTokens: step.maxTokens,
-        responseFormat: 'json',
-      });
-      raw = result.data ?? {};
-      tokensOut = result.tokensUsed ?? 0;
-    }
-
-    const data = raw as Partial<DailyAnalysisAIResult>;
-    const summary = typeof data.summary === 'string' ? data.summary.slice(0, 200) : '';
-    const fullSummary = typeof data.fullSummary === 'string' ? data.fullSummary : '';
-    const suggestions = Array.isArray(data.suggestions)
-      ? data.suggestions
-          .filter((s: any) => s && typeof s.title === 'string' && typeof s.body === 'string')
-          .slice(0, 4)
-          .map((s: any) => ({
-            id: typeof s.id === 'string' && s.id.length > 0 ? s.id : randomUUID(),
-            title: String(s.title).slice(0, 96),
-            body: String(s.body),
-            urgency: (['info', 'warn', 'urgent'] as const).includes(s.urgency) ? s.urgency : 'info',
-            category: typeof s.category === 'string' && s.category.length > 0 ? s.category : undefined,
-          }))
-      : [];
-
-    if (!summary && !fullSummary && suggestions.length === 0) {
-      throw new Error('analyze_day produced empty payload');
-    }
+    const found = anomalySuggestions(facts.anomalies, context.currency, language);
+    const merchants = facts.anomalies.map(({ merchant }) => merchant.toLowerCase());
+    // The model's version of what the code already says would only repeat it.
+    const others = (report?.suggestions ?? []).filter(
+      ({ title, body }) => !merchants.some((merchant) => `${title} ${body}`.toLowerCase().includes(merchant)),
+    );
 
     return {
-      summary,
-      fullSummary,
-      suggestions,
+      ...(report ? { summary: report.summary, fullSummary: report.fullSummary } : dailyTextFromFigures(facts, language)),
+      suggestions: [...found, ...others].slice(0, Math.max(MAX_SUGGESTIONS, found.length)),
       modelMeta: {
         model: this.aiGateway.getModelName(),
         promptVersion: step.version,
-        tokensIn: 0,
+        tokensIn,
         tokensOut,
-        ...(toolCalls.length > 0 ? { toolCalls } : {}),
+        ...(toolCalls.length > 0 && { toolCalls }),
       },
     };
   }

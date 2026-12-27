@@ -1,122 +1,35 @@
 import { randomUUID } from 'crypto';
-import { isValidObjectId } from 'mongoose';
+import { isValidObjectId, type UpdateQuery } from 'mongoose';
 import { CreditCard, Transaction } from '../../../temporal-workflows/src/models';
-import type { CardRole } from '../../../temporal-workflows/src/models';
+import type { CardRole, Stored, TransactionInterface } from '../../../temporal-workflows/src/models';
 import { normalizeMerchant } from '../../../temporal-workflows/src/shared/normalize-merchant';
 import { SUPPORTED_TRANSACTION_CATEGORIES } from '../../../temporal-workflows/src/shared/categories';
 import { findInheritedFixedExpense } from '../../../temporal-workflows/src/shared/fixed-expense';
 import { evaluateBudgetAlert } from '../../../temporal-workflows/src/shared/budget-alert';
-import { NOT_CARD_PAYMENT, monthRange, round2 } from '../../../temporal-workflows/src/shared/money';
-import { fixedExpenseWindowStart, utcDayRange } from '../utils/date.utils';
-import { escapeRegex } from '../utils/request.utils';
+import { dayInMonth, dayOf, parseInstant, startOfDay } from '../../../temporal-workflows/src/shared/calendar';
+import { NOT_CARD_PAYMENT, round2 } from '../../../temporal-workflows/src/shared/money';
+import { walletSettings, type WalletSettings } from '../../../temporal-workflows/src/shared/wallet-settings';
+import { ValidationError } from '../http/errors';
+import { escapeRegex } from '../../../temporal-workflows/src/shared/escape-regex';
+import { dayFilter } from './spending.service';
 import type {
-  BalanceDTO,
-  BalanceFilters,
   CreateTransactionInput,
-  FixedExpensesSummaryDTO,
-  SpendingPaceDTO,
   SupportedCategoryDTO,
   TransactionDTO,
   TransactionFilters,
+  TransactionTotalsDTO,
+  UpdateTransactionInput,
 } from '../types/transaction.types';
 
-/** Amber once projected spend passes the variable budget; red past this ratio. */
-const SPENDING_PACE_NEAR_RATIO = 1.15;
-
-/**
- * Pure spending-pace computation (no IO → unit-testable). Given the period's
- * variable + total expenses, the budget cap, and the current date, derives the
- * daily average, the projected month-end spend, and a colour status. See the
- * change's design.md for the model.
- */
-export function computeSpendingPace(input: {
-  variableExpenses: number;
-  /** All expense (debit) total in range — used to derive fixed already posted. */
-  debits: number;
-  budgetLimit: number;
-  /** Recurring fixed-expense total (reused from computeFixedExpensesTotal). */
-  fixedExpenses: number;
-  now: Date;
-}): SpendingPaceDTO {
-  const { variableExpenses, debits, budgetLimit, fixedExpenses, now } = input;
-  const daysInMonth = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
-  const daysElapsed = Math.max(1, now.getDate());
-
-  // Subtract the recurring fixed commitment (deduped previous+current month) —
-  // not just the fixed charges posted so far this range — so the discretionary
-  // budget reflects what is actually fixed, including charges not yet posted.
-  const variableBudget = Math.max(0, budgetLimit - Math.max(0, fixedExpenses));
-
-  const dailyAverage = variableExpenses / daysElapsed;
-  const expectedDailyAverage = variableBudget / daysInMonth;
-  // The variable projection drives the colour/status; the displayed projection
-  // also adds committed fixed costs for the realistic month-end total.
-  const projectedVariable = dailyAverage * daysInMonth;
-  const projectedExpenses = projectedVariable + Math.max(0, fixedExpenses);
-
-  // Discretionary money still available this month, and that spread over the
-  // remaining days (today included, so day-1-fresh equals the flat target). The
-  // reserve is the fixed commitment not yet posted — why this is below the raw
-  // budget balance.
-  const remainingDays = Math.max(1, daysInMonth - daysElapsed + 1);
-  const remainingVariable = Math.max(0, variableBudget - variableExpenses);
-  const fixedPosted = Math.max(0, debits - variableExpenses);
-  const safeToSpendRemaining = budgetLimit > 0 ? round2(remainingVariable) : null;
-  const safeToSpendPerDay = budgetLimit > 0 ? round2(remainingVariable / remainingDays) : null;
-  // Fixed still pending to pay — budget-independent (it's about fixed commitments).
-  const reservedForFixed = round2(Math.max(0, Math.max(0, fixedExpenses) - fixedPosted));
-
-  // Signed budget variance vs the expected daily rate (null when no target).
-  const variancePct =
-    expectedDailyAverage > 0
-      ? Math.round(((dailyAverage - expectedDailyAverage) / expectedDailyAverage) * 100)
-      : null;
-
-  let status: SpendingPaceDTO['status'];
-  if (budgetLimit <= 0) {
-    status = 'none';
-  } else if (variableBudget <= 0) {
-    // No room for variable spend — anything but zero is over.
-    status = projectedVariable > 0 ? 'over' : 'under';
-  } else {
-    const ratio = projectedVariable / variableBudget;
-    status = ratio <= 1 ? 'under' : ratio <= SPENDING_PACE_NEAR_RATIO ? 'near' : 'over';
-  }
-
-  return {
-    dailyAverage: round2(dailyAverage),
-    expectedDailyAverage: round2(expectedDailyAverage),
-    projectedExpenses: round2(projectedExpenses),
-    variableBudget: round2(variableBudget),
-    variancePct,
-    safeToSpendRemaining,
-    safeToSpendPerDay,
-    reservedForFixed,
-    status,
-    daysElapsed,
-    daysInMonth,
-  };
-}
-
-/**
- * Thrown when a write would mark a credit (income) transaction as a fixed
- * expense. A fixed expense is by definition an expense (debit). The controller
- * maps this to HTTP 400.
- */
-export class FixedExpenseOnIncomeError extends Error {
+/** A fixed expense is by definition an expense, so income cannot be marked as one. */
+export class FixedExpenseOnIncomeError extends ValidationError {
   constructor() {
     super('isFixedExpense can only be set on expense (debit) transactions');
-    this.name = 'FixedExpenseOnIncomeError';
   }
 }
 
-/** Thrown when a write links a card the tenant does not have. Maps to HTTP 400. */
-export class InvalidCardLinkError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = 'InvalidCardLinkError';
-  }
-}
+/** The write links a card the tenant does not have. */
+class InvalidCardLinkError extends ValidationError {}
 
 interface CardLinkFields {
   creditCardId?: string;
@@ -129,7 +42,7 @@ interface CardLinkFields {
  */
 async function resolveCardLink(
   userId: string,
-  input: Partial<CreateTransactionInput>,
+  input: UpdateTransactionInput,
   current: CardLinkFields = {},
 ): Promise<CardLinkFields | null> {
   if (input.creditCardId === undefined && input.cardRole === undefined) return null;
@@ -159,13 +72,14 @@ async function resolveCardLink(
   return {};
 }
 
-function toDTO(tx: any): TransactionDTO {
+export function toTransactionDTO(tx: Stored<TransactionInterface>): TransactionDTO {
   return {
-    id: tx._id.toString(),
+    id: String(tx._id),
     userId: tx.userId,
     transactionDate: new Date(tx.transactionDate).toISOString(),
     merchant: tx.merchant,
     amount: tx.transactionType === 'credit' ? Math.abs(tx.amount) : -Math.abs(tx.amount),
+    currency: tx.currency,
     category: tx.category,
     source: tx.source ?? 'email',
     account: tx.accountNumber
@@ -178,53 +92,101 @@ function toDTO(tx: any): TransactionDTO {
     creditCardId: tx.creditCardId,
     cardRole: tx.cardRole,
     aiConfidence: tx.confidence,
+    needsReview: tx.needsReview ?? false,
     createdAt: tx.createdAt,
   };
 }
 
+/** `_id` breaks ties, so no page repeats or skips a row. */
+const SORTS = {
+  date: { transactionDate: 1, _id: 1 },
+  '-date': { transactionDate: -1, _id: -1 },
+  amount: { amount: 1, _id: 1 },
+  '-amount': { amount: -1, _id: -1 },
+} as const;
+
+const TYPE_FILTERS = {
+  income: { transactionType: 'credit', ...NOT_CARD_PAYMENT },
+  expense: { transactionType: 'debit', ...NOT_CARD_PAYMENT },
+  card_payment: { cardRole: 'payment' },
+} as const;
+
+/** Rows stored before a flag existed have no field; `$ne` counts them as false. */
+const flag = (value: boolean) => (value ? true : { $ne: true });
+
+function listQuery(wallet: WalletSettings, filters: Partial<TransactionFilters>): Record<string, unknown> {
+  const { category, type, minAmount, maxAmount, creditCardId, currency, source, search } = filters;
+  const dates = dayFilter(filters.startDate, filters.endDate, wallet.timezone);
+  const contains = search && { $regex: escapeRegex(search), $options: 'i' };
+  return {
+    userId: wallet.userId,
+    ...(type && TYPE_FILTERS[type]),
+    ...(category?.length && { category: category.length === 1 ? category[0] : { $in: category } }),
+    ...(dates && { transactionDate: dates }),
+    ...((minAmount !== undefined || maxAmount !== undefined) && {
+      amount: {
+        ...(minAmount !== undefined && { $gte: minAmount }),
+        ...(maxAmount !== undefined && { $lte: maxAmount }),
+      },
+    }),
+    ...(creditCardId && { creditCardId }),
+    ...(currency && { currency }),
+    ...(source && { source }),
+    ...(filters.isFixedExpense !== undefined && { isFixedExpense: flag(filters.isFixedExpense) }),
+    ...(filters.isRecurrent !== undefined && { isRecurrent: flag(filters.isRecurrent) }),
+    ...(filters.needsReview !== undefined && { needsReview: flag(filters.needsReview) }),
+    ...(contains && { $or: [{ merchant: contains }, { note: contains }] }),
+  };
+}
+
+/** Per currency, over every match. A card payment is counted but adds to no amount. */
+async function listTotals(query: Record<string, unknown>): Promise<TransactionTotalsDTO[]> {
+  const sumOf = (type: 'credit' | 'debit') => ({
+    $sum: {
+      $cond: [{ $and: [{ $eq: ['$transactionType', type] }, { $ne: ['$cardRole', 'payment'] }] }, '$amount', 0],
+    },
+  });
+  const rows = await Transaction.aggregate<{ _id: string; income: number; expenses: number; count: number }>([
+    { $match: query },
+    { $group: { _id: '$currency', income: sumOf('credit'), expenses: sumOf('debit'), count: { $sum: 1 } } },
+    { $sort: { count: -1, _id: 1 } },
+  ]);
+  return rows.map(({ _id, income, expenses, count }) => ({
+    currency: _id,
+    income: round2(income),
+    expenses: round2(expenses),
+    net: round2(income - expenses),
+    count,
+  }));
+}
+
+/** A date without an offset, or without a time, is in the tenant's timezone. */
+function readDate(text: string, { timezone }: WalletSettings): Date {
+  return parseInstant(text, timezone) ?? new Date(text);
+}
+
 export class TransactionService {
   async list(userId: string, filters: TransactionFilters) {
-    const { limit, offset, category, search, startDate, endDate, isFixedExpense, isRecurrent } =
-      filters;
-    const query: Record<string, any> = { userId };
-
-    if (category && category !== 'all') query.category = category;
-
-    // Rows persisted before the flags existed have no field at all — `$ne: true`
-    // makes a `false` filter match them, while `true` naturally excludes them.
-    if (isFixedExpense !== undefined) {
-      query.isFixedExpense = isFixedExpense ? true : { $ne: true };
-    }
-    if (isRecurrent !== undefined) {
-      query.isRecurrent = isRecurrent ? true : { $ne: true };
-    }
-
-    const dateRange = utcDayRange(startDate, endDate);
-    if (dateRange) query.transactionDate = dateRange;
-
-    if (search) {
-      const safe = escapeRegex(search);
-      query.$or = [
-        { merchant: { $regex: safe, $options: 'i' } },
-        { note: { $regex: safe, $options: 'i' } },
-      ];
-    }
-
-    const [docs, total] = await Promise.all([
-      Transaction.find(query).sort({ transactionDate: -1 }).skip(offset).limit(limit).lean(),
-      Transaction.countDocuments(query),
+    const { limit, offset } = filters;
+    const query = listQuery(await walletSettings(userId), filters);
+    const [docs, totals] = await Promise.all([
+      Transaction.find(query).sort(SORTS[filters.sort ?? '-date']).skip(offset).limit(limit).lean(),
+      listTotals(query),
     ]);
-
+    const total = totals.reduce((sum, t) => sum + t.count, 0);
     return {
-      transactions: docs.map(toDTO),
+      transactions: docs.map(toTransactionDTO),
+      totals,
       pagination: { total, limit, offset, hasMore: offset + limit < total },
     };
   }
 
   async create(userId: string, input: CreateTransactionInput): Promise<TransactionDTO> {
-    const transactionDate = new Date(input.transactionDate);
+    const wallet = await walletSettings(userId);
+    const transactionDate = readDate(input.transactionDate, wallet);
+    const currency = input.currency ?? wallet.currency;
     const merchant = normalizeMerchant(input.merchant);
-    const amount = Math.abs(input.amount);
+    const amount = round2(Math.abs(input.amount));
     const category = input.category;
     const transactionType = resolveTransactionType(input) ?? 'debit';
 
@@ -240,7 +202,14 @@ export class TransactionService {
     const isFixedExpense =
       transactionType === 'debit' &&
       (input.isFixedExpense === true ||
-        (await findInheritedFixedExpense({ userId, category, amount, merchant, transactionDate })));
+        (await findInheritedFixedExpense({
+          userId,
+          category,
+          amount,
+          merchant,
+          transactionDate,
+          timezone: wallet.timezone,
+        })));
 
     const cardLink = await resolveCardLink(userId, input);
 
@@ -254,13 +223,13 @@ export class TransactionService {
       transactionDate,
       merchant,
       amount,
-      currency: input.currency ?? 'USD',
+      currency,
       category,
-      subcategory: input.subcategory,
+      subcategory: input.subcategory ?? undefined,
       transactionType,
       source: input.source ?? 'manual',
-      accountNumber: input.account,
-      note: input.note,
+      accountNumber: input.account ?? undefined,
+      note: input.note ?? undefined,
       isFixedExpense,
       isRecurrent: input.isRecurrent ?? false,
       ...cardLink,
@@ -270,9 +239,9 @@ export class TransactionService {
     // month-to-date spend to or past its limit — same rule and idempotency as
     // the email-ingestion store step. No-op for credits, unbudgeted categories,
     // or when the account opted out.
-    await evaluateBudgetAlert({ userId, category, transactionType, transactionDate, currency: input.currency ?? 'USD' });
+    await evaluateBudgetAlert({ userId, category, transactionType, transactionDate, currency });
 
-    return toDTO(doc.toObject());
+    return toTransactionDTO(doc.toObject());
   }
 
   /** The canonical, supported category taxonomy ({ key, label }), display-ordered. */
@@ -282,11 +251,13 @@ export class TransactionService {
 
   async getById(userId: string, id: string): Promise<TransactionDTO | null> {
     const doc = await Transaction.findOne({ _id: id, userId }).lean();
-    return doc ? toDTO(doc) : null;
+    return doc ? toTransactionDTO(doc) : null;
   }
 
-  async update(userId: string, id: string, input: Partial<CreateTransactionInput>): Promise<TransactionDTO | null> {
-    const updates: Record<string, any> = {};
+  async update(userId: string, id: string, input: UpdateTransactionInput): Promise<TransactionDTO | null> {
+    const wallet = await walletSettings(userId);
+    // Whoever edits or confirms a transaction has reviewed it.
+    const updates: Record<string, unknown> = { needsReview: false };
     if (input.merchant !== undefined) updates.merchant = normalizeMerchant(input.merchant);
     if (input.category !== undefined) updates.category = input.category;
     if (input.subcategory !== undefined) updates.subcategory = input.subcategory;
@@ -297,8 +268,8 @@ export class TransactionService {
     if (input.isRecurrent !== undefined) updates.isRecurrent = input.isRecurrent;
     const transactionType = resolveTransactionType(input);
     if (transactionType !== undefined) updates.transactionType = transactionType;
-    if (input.amount !== undefined) updates.amount = Math.abs(input.amount);
-    if (input.transactionDate) updates.transactionDate = new Date(input.transactionDate);
+    if (input.amount !== undefined) updates.amount = round2(Math.abs(input.amount));
+    if (input.transactionDate) updates.transactionDate = readDate(input.transactionDate, wallet);
 
     // A fixed expense is by definition an expense: reject marking a row that is
     // (or stays) income. A request that flips the row to debit in the same call
@@ -314,7 +285,7 @@ export class TransactionService {
     // Only this row: its siblings are still expenses.
     if (transactionType === 'credit') updates.isFixedExpense = false;
 
-    const operation: Record<string, any> = { $set: updates };
+    const operation: UpdateQuery<TransactionInterface> = { $set: updates };
     if (input.creditCardId !== undefined || input.cardRole !== undefined) {
       const existing = await Transaction.findOne({ _id: id, userId }).lean();
       if (!existing) return null;
@@ -323,7 +294,7 @@ export class TransactionService {
       else if (cardLink) operation.$unset = { creditCardId: 1, cardRole: 1 };
     }
 
-    const doc = await Transaction.findOneAndUpdate({ _id: id, userId }, operation, { new: true }).lean();
+    const doc = await Transaction.findOneAndUpdate({ _id: id, userId }, operation, { returnDocument: 'after' }).lean();
     if (!doc) return null;
 
     // A fixed expense is recurring, so the flag applies to the whole group: every
@@ -331,9 +302,9 @@ export class TransactionService {
     // is marked/unmarked together. Idempotent and tenant-scoped by construction.
     // An income row is outside that group, so it must not unmark the expenses.
     if (input.isFixedExpense !== undefined && doc.transactionType !== 'credit') {
-      await this.propagateFixedExpense(userId, doc, input.isFixedExpense);
+      await this.propagateFixedExpense(wallet, doc, input.isFixedExpense);
     }
-    return toDTO(doc);
+    return toTransactionDTO(doc);
   }
 
   /**
@@ -345,11 +316,12 @@ export class TransactionService {
    * it sits outside the window). Pure data op — no external I/O, no Temporal.
    */
   private async propagateFixedExpense(
-    userId: string,
+    { userId, timezone }: WalletSettings,
     target: { category: string; amount: number; merchant: string; transactionDate: Date },
     value: boolean,
   ): Promise<void> {
     const anchor = new Date(target.transactionDate);
+    const windowStart = startOfDay(dayInMonth(dayOf(anchor, timezone), -2, 1), timezone);
     await Transaction.updateMany(
       {
         userId,
@@ -358,7 +330,7 @@ export class TransactionService {
         category: target.category,
         amount: target.amount,
         merchant: target.merchant,
-        transactionDate: { $gte: fixedExpenseWindowStart(anchor), $lte: anchor },
+        transactionDate: { $gte: windowStart, $lte: anchor },
       },
       { $set: { isFixedExpense: value } },
     );
@@ -367,155 +339,6 @@ export class TransactionService {
   async delete(userId: string, id: string): Promise<boolean> {
     const result = await Transaction.findOneAndDelete({ _id: id, userId });
     return result !== null;
-  }
-
-  /**
-   * Aggregates credit and debit totals for the user over an optional
-   * date range. Net balance is `credits - debits`. Amounts in storage
-   * are always non-negative; the sign is implied by `transactionType`.
-   * Card payments are left out of every figure, `count` included.
-   */
-  async getBalance(userId: string, filters: BalanceFilters): Promise<BalanceDTO> {
-    const match: Record<string, unknown> = { userId, ...NOT_CARD_PAYMENT };
-    const dateRange = utcDayRange(filters.startDate, filters.endDate);
-    if (dateRange) match.transactionDate = dateRange;
-
-    // One pass: transaction-type totals AND the debit breakdown by category.
-    // The fixed-expense total is computed separately (it spans the previous +
-    // current month, not the requested range — see computeFixedExpensesTotal).
-    const [facet] = await Transaction.aggregate<{
-      totals: { _id: 'credit' | 'debit'; total: number; count: number }[];
-      byCategory: { _id: string | null; spent: number }[];
-      variable: { _id: null; total: number }[];
-    }>([
-      { $match: match },
-      {
-        $facet: {
-          totals: [
-            { $group: { _id: '$transactionType', total: { $sum: '$amount' }, count: { $sum: 1 } } },
-          ],
-          byCategory: [
-            { $match: { transactionType: 'debit' } },
-            { $group: { _id: '$category', spent: { $sum: '$amount' } } },
-            { $sort: { spent: -1 } },
-          ],
-          // Variable (non-fixed) expenses in range — powers the dashboard's
-          // discretionary daily-average, so committed fixed costs don't inflate it.
-          variable: [
-            { $match: { transactionType: 'debit', isFixedExpense: { $ne: true } } },
-            { $group: { _id: null, total: { $sum: '$amount' } } },
-          ],
-        },
-      },
-    ]);
-
-    let credits = 0;
-    let debits = 0;
-    let count = 0;
-    for (const row of facet?.totals ?? []) {
-      if (row._id === 'credit') credits = row.total;
-      else if (row._id === 'debit') debits = row.total;
-      count += row.count;
-    }
-
-    // Spent is left unrounded here so the breakdown sums exactly to `debits`;
-    // clients round for display.
-    const byCategory = (facet?.byCategory ?? []).map((row) => ({
-      category: row._id ?? 'other',
-      spent: row.spent,
-    }));
-
-    const variableExpenses = facet?.variable?.[0]?.total ?? 0;
-
-    return {
-      credits: round2(credits),
-      debits: round2(debits),
-      balance: round2(credits - debits),
-      count,
-      byCategory,
-      variableExpenses: round2(variableExpenses),
-      startDate: filters.startDate,
-      endDate: filters.endDate,
-    };
-  }
-
-  /**
-   * Recurring fixed-expense summary for the user. A dedicated resource (not a
-   * field on the range-scoped balance) because it answers a different question —
-   * "what are my active committed costs?" — anchored on the server date rather
-   * than a requested range.
-   */
-  async getFixedExpensesSummary(userId: string): Promise<FixedExpensesSummaryDTO> {
-    return { total: round2(await this.computeFixedExpensesTotal(userId)) };
-  }
-
-  /**
-   * Spending pace: variable daily average, projected month-end spend, and a
-   * status colour vs the variable budget. Always measures the current calendar
-   * month, because it compares against a monthly budget and the days elapsed in
-   * this month. `budgetLimit` is the caller's current monthly budget (0 when
-   * none), passed in so this service does not depend on the budget service.
-   */
-  async getSpendingPace(userId: string, budgetLimit: number): Promise<SpendingPaceDTO> {
-    const now = new Date();
-    const [row] = await Transaction.aggregate<{ debits: number; variable: number }>([
-      {
-        $match: {
-          userId,
-          ...NOT_CARD_PAYMENT,
-          transactionType: 'debit',
-          transactionDate: monthRange(now.getFullYear(), now.getMonth() + 1),
-        },
-      },
-      {
-        $group: {
-          _id: null,
-          debits: { $sum: '$amount' },
-          variable: { $sum: { $cond: [{ $eq: ['$isFixedExpense', true] }, 0, '$amount'] } },
-        },
-      },
-    ]);
-    // Reuse the existing recurring fixed-expense total — no separate query type.
-    const fixedExpenses = await this.computeFixedExpensesTotal(userId);
-    return computeSpendingPace({
-      variableExpenses: round2(row?.variable ?? 0),
-      debits: round2(row?.debits ?? 0),
-      budgetLimit,
-      fixedExpenses,
-      now,
-    });
-  }
-
-  /**
-   * The user's currently-active recurring fixed-expense total: the sum over the
-   * DISTINCT fixed-expense signatures (category, amount, merchant) of their fixed
-   * (debit, `isFixedExpense`) transactions dated in the previous OR current
-   * calendar month, anchored on the server's current date. De-duplicating by
-   * signature means an expense recurring in both months is counted once, so the
-   * result is "all of last month's fixed expenses plus this month's new ones".
-   */
-  private async computeFixedExpensesTotal(userId: string): Promise<number> {
-    const now = new Date();
-    const start = new Date(now.getFullYear(), now.getMonth() - 1, 1, 0, 0, 0, 0);
-    const end = new Date(now.getFullYear(), now.getMonth() + 1, 0, 23, 59, 59, 999);
-
-    const [row] = await Transaction.aggregate<{ total: number }>([
-      {
-        $match: {
-          userId,
-          ...NOT_CARD_PAYMENT,
-          transactionType: 'debit',
-          isFixedExpense: true,
-          transactionDate: { $gte: start, $lte: end },
-        },
-      },
-      // Collapse to one entry per signature so a charge recurring in both months
-      // counts once; `amount` is part of the key, so it carries through.
-      { $group: { _id: { category: '$category', amount: '$amount', merchant: '$merchant' } } },
-      { $group: { _id: null, total: { $sum: '$_id.amount' } } },
-    ]);
-
-    return row?.total ?? 0;
   }
 }
 
@@ -526,7 +349,7 @@ export class TransactionService {
  * partial update leaves the stored value untouched).
  */
 function resolveTransactionType(
-  input: Partial<CreateTransactionInput>,
+  input: UpdateTransactionInput,
 ): 'debit' | 'credit' | undefined {
   if (input.transactionType !== undefined) return input.transactionType;
   if (input.isIncome !== undefined) return input.isIncome ? 'credit' : 'debit';

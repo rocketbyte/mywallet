@@ -3,11 +3,12 @@
  * Defines contracts for AI provider implementations
  * Follows Dependency Inversion Principle
  */
-import { Email } from '../../../domain/entities/email.entity';
-import { Transaction } from '../../../domain/entities/transaction.entity';
+
+import type { AiCaller, TokenUsage } from '../../../shared/ai-usage';
 
 /**
- * Base AI Gateway for generic AI operations
+ * Base AI Gateway for generic AI operations. Implementations record the tokens of
+ * every call, failed ones included.
  */
 export interface AIGatewayInterface {
   /**
@@ -16,28 +17,17 @@ export interface AIGatewayInterface {
   extractStructuredData(request: ExtractionRequest): Promise<ExtractionResult>;
 
   /**
-   * One chat round with OpenAI-format tool calling. Returns either the
-   * model's tool-call requests or its final message — the caller owns the
-   * loop (executing tools, appending results, bounding rounds).
+   * One call with OpenAI-format tools. Returns either the lookups the model asks
+   * for or its final answer.
    * Throws ToolsUnsupportedError when the provider/model rejects tools,
    * so callers can fall back to extractStructuredData.
    */
   chatWithTools(request: ToolChatRequest): Promise<ToolChatResult>;
 
   /**
-   * Get provider name (openai, ollama, etc.)
-   */
-  getProviderName(): string;
-
-  /**
    * Get model name being used
    */
   getModelName(): string;
-
-  /**
-   * Get endpoint URL (for remote servers)
-   */
-  getEndpoint(): string;
 }
 
 /**
@@ -60,11 +50,6 @@ export interface ToolDefinition {
   parameters: Record<string, unknown>;
 }
 
-export type ToolChatMessage =
-  | { role: 'system' | 'user'; content: string }
-  | { role: 'assistant'; content: string | null; toolCalls?: ToolCallRequest[] }
-  | { role: 'tool'; toolCallId: string; content: string };
-
 export interface ToolCallRequest {
   id: string;
   name: string;
@@ -72,52 +57,25 @@ export interface ToolCallRequest {
   arguments: string;
 }
 
-export interface ToolChatRequest {
-  messages: ToolChatMessage[];
-  tools: ToolDefinition[];
-  temperature?: number;
-  maxTokens?: number;
-  responseFormat?: 'json' | 'text';
-}
-
-export interface ToolChatResult {
-  /** Non-empty when the model wants tools executed before answering. */
-  toolCalls: ToolCallRequest[];
-  /** Final message content when the model answered directly (toolCalls empty). */
-  content: string | null;
-  tokensUsed?: number;
-}
-
 export interface ExtractionRequest {
+  caller: AiCaller;
   systemPrompt: string;
   userPrompt: string;
   temperature?: number;
   maxTokens?: number;
-  responseFormat?: 'json' | 'text';
 }
 
 export interface ExtractionResult {
-  data: any;
-  confidence: number;
-  tokensUsed?: number;
-  rawResponse: any;
+  /** The JSON of the answer, not validated; null when the answer was not JSON. */
+  data: unknown;
+  usage: TokenUsage;
 }
 
-/**
- * Specialized gateway for transaction extraction
- * Higher-level abstraction for domain-specific logic
- */
-export interface TransactionExtractorGatewayInterface {
-  /**
-   * Extract transaction from email using AI
-   */
-  extractTransaction(
-    email: Email,
-    context: ExtractionContext
-  ): Promise<Transaction>;
+export interface ToolChatRequest extends ExtractionRequest {
+  tools: ToolDefinition[];
 }
 
-export interface ExtractionContext {
-  extractionPrompt: string;
-  bankName: string;
+export interface ToolChatResult extends ExtractionResult {
+  /** Non-empty when the model wants tools executed before answering. */
+  toolCalls: ToolCallRequest[];
 }

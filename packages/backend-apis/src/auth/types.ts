@@ -71,5 +71,7 @@ export interface TenantProvisionerInterface {
 declare module 'express-serve-static-core' {
   interface Request {
     user?: AuthUser;
+    /** Why the caller could not be identified, for routes that need a user. */
+    authError?: Error;
   }
 }

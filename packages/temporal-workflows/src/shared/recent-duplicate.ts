@@ -9,9 +9,7 @@
  * the key: a re-notification can carry slightly different merchant text, which
  * would let a real duplicate slip through.
  *
- * This module is the single source of truth for the window math and match key,
- * shared by the MongoDB and Prisma repositories so the two cannot drift. It is
- * deliberately decorator-free (no DI) so it can be unit-tested directly.
+ * This module is the single source of truth for the window math and match key.
  */
 import { RecentDuplicateCriteria } from '../application/interfaces/repositories/transaction-repository.interface';
 
@@ -34,9 +32,7 @@ export function recentDuplicateWindow(near: Date | string, windowMinutes: number
 }
 
 /**
- * The exact MongoDB filter used by `findRecentDuplicate`. Kept here (rather than
- * inline in the decorated repository) so the match semantics are unit-testable
- * without standing up the DI container.
+ * The exact MongoDB filter used by `findRecentDuplicate`.
  */
 export function buildRecentDuplicateMongoFilter(c: RecentDuplicateCriteria): Record<string, unknown> {
   const { from, to } = recentDuplicateWindow(c.near, c.windowMinutes);

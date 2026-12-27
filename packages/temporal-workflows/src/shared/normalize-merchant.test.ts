@@ -76,5 +76,5 @@ test('empty / non-string input returns empty string', () => {
   assert.equal(normalizeMerchant('---'), '');
   assert.equal(normalizeMerchant(undefined), '');
   assert.equal(normalizeMerchant(null), '');
-  assert.equal(normalizeMerchant(42 as unknown), '');
+  assert.equal(normalizeMerchant(42), '');
 });

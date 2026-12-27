@@ -57,9 +57,12 @@ export interface TransactionInterface extends Document {
    */
   cardRole?: CardRole;
 
+  /** The extraction was uncertain or did not match its email. Cleared by any edit. */
+  needsReview?: boolean;
+
   // Metadata (optional for manual transactions)
   rawEmailText?: string;
-  extractedData?: Record<string, any>;
+  extractedData?: Record<string, unknown>;
   confidence?: number;
 
   // Workflow Tracking (optional for manual transactions)
@@ -72,18 +75,18 @@ export interface TransactionInterface extends Document {
 }
 
 const TransactionSchema = new Schema<TransactionInterface>({
-  userId: { type: String, required: true, index: true },
+  userId: { type: String, required: true },
   emailId: { type: String },
   emailSubject: { type: String },
   emailDate: { type: Date },
   emailFrom: { type: String },
 
-  transactionDate: { type: Date, required: true, index: true },
+  transactionDate: { type: Date, required: true },
   merchant: { type: String, required: true },
   amount: { type: Number, required: true },
   currency: { type: String, default: 'USD' },
 
-  category: { type: String, required: true, index: true },
+  category: { type: String, required: true },
   subcategory: { type: String },
   transactionType: { type: String, enum: ['debit', 'credit'], required: true },
 
@@ -97,6 +100,8 @@ const TransactionSchema = new Schema<TransactionInterface>({
   isRecurrent: { type: Boolean, default: false },
   creditCardId: { type: String },
   cardRole: { type: String, enum: CARD_ROLES },
+
+  needsReview: { type: Boolean },
 
   rawEmailText: { type: String },
   extractedData: { type: Schema.Types.Mixed },
@@ -114,12 +119,18 @@ const TransactionSchema = new Schema<TransactionInterface>({
 // Sparse unique index — allows multiple manual transactions (no emailId) per tenant
 TransactionSchema.index({ userId: 1, emailId: 1 }, { unique: true, sparse: true });
 
-TransactionSchema.index({ userId: 1, transactionDate: -1, category: 1 });
-// Supports the list endpoint's category filter: equality on category with the
-// transactionDate-desc sort served straight from the index (no in-memory sort).
-TransactionSchema.index({ userId: 1, category: 1, transactionDate: -1 });
-TransactionSchema.index({ userId: 1, workflowId: 1 }, { sparse: true });
-TransactionSchema.index({ userId: 1, bankName: 1, accountNumber: 1 }, { sparse: true });
+// The list and every summary. `_id` is the list's tie-break, so a page never needs a
+// sort in memory.
+TransactionSchema.index({ userId: 1, transactionDate: -1, _id: -1 });
+// The list filtered by one category, and a category's spending in a month.
+TransactionSchema.index({ userId: 1, category: 1, transactionDate: -1, _id: -1 });
+// The list sorted or filtered by amount.
+TransactionSchema.index({ userId: 1, amount: -1, _id: -1 });
+// The few transactions waiting for review.
+TransactionSchema.index(
+  { userId: 1, needsReview: 1, transactionDate: -1, _id: -1 },
+  { partialFilterExpression: { needsReview: true } },
+);
 
 // Supports fixed-expense propagation: marking one transaction updates every
 // other row for the user that shares the same (category, amount, merchant).

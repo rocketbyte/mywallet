@@ -2,6 +2,9 @@ import { Alert } from '../models/alert.model';
 import { User } from '../models/user.model';
 import { monthToDateCategorySpend, resolveCategoryLimit } from './budget-limit';
 import { overBudgetAlertCopy, resolveLanguage } from './alert-i18n';
+import { describeError } from './describe-error';
+import { dayOf, monthOf } from './calendar';
+import { walletSettings } from './wallet-settings';
 
 /** A stored transaction relevant to over-budget evaluation. */
 export interface BudgetAlertCandidate {
@@ -10,7 +13,7 @@ export interface BudgetAlertCandidate {
   transactionType: 'debit' | 'credit';
   /** May arrive as a Date or ISO string (Temporal payload serialization). */
   transactionDate: Date | string;
-  /** Currency of the stored transaction, used only for display formatting. */
+  /** Currency of the stored transaction. Only the tenant's own counts against its budget. */
   currency?: string;
 }
 
@@ -40,8 +43,9 @@ export async function evaluateBudgetAlert(c: BudgetAlertCandidate): Promise<void
     const date = c.transactionDate instanceof Date ? c.transactionDate : new Date(c.transactionDate);
     if (Number.isNaN(date.getTime())) return;
 
-    const year = date.getFullYear();
-    const month = date.getMonth() + 1;
+    const wallet = await walletSettings(c.userId);
+    if (c.currency && c.currency !== wallet.currency) return;
+    const { year, month } = monthOf(dayOf(date, wallet.timezone));
 
     const limit = await resolveCategoryLimit(c.userId, c.category, year, month);
     if (limit == null || limit <= 0) return;
@@ -50,7 +54,7 @@ export async function evaluateBudgetAlert(c: BudgetAlertCandidate): Promise<void
     const user = await User.findById(c.userId).select('alertPreferences language').lean();
     if (user?.alertPreferences?.overBudget === false) return;
 
-    const spent = await monthToDateCategorySpend(c.userId, c.category, date);
+    const spent = await monthToDateCategorySpend(wallet, c.category, date);
     if (spent < limit) return;
 
     const percentage = Math.round((spent / limit) * 100);
@@ -62,7 +66,7 @@ export async function evaluateBudgetAlert(c: BudgetAlertCandidate): Promise<void
       spent,
       limit,
       percentage,
-      currency: c.currency,
+      currency: wallet.currency,
     });
 
     await Alert.updateOne(
@@ -79,13 +83,12 @@ export async function evaluateBudgetAlert(c: BudgetAlertCandidate): Promise<void
       },
       { upsert: true },
     );
-  } catch (err: any) {
+  } catch (err) {
     // A concurrent store may win the unique-index race; that is the intended
     // exactly-once outcome, not an error. Any other failure is swallowed so it
     // cannot break transaction storage.
-    if (err?.code !== 11000) {
-      // eslint-disable-next-line no-console
-      console.warn('evaluateBudgetAlert failed', { userId: c.userId, category: c.category, err: err?.message });
+    if ((err as { code?: number }).code !== 11000) {
+      console.warn('evaluateBudgetAlert failed', { userId: c.userId, category: c.category, error: describeError(err) });
     }
   }
 }

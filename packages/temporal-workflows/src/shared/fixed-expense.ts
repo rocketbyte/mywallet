@@ -1,4 +1,5 @@
 import { Transaction } from '../models/transaction.model';
+import { dayInMonth, dayOf, monthOf, monthRange, type InstantRange } from './calendar';
 
 /**
  * Identity of a transaction being ingested, used to decide whether it should
@@ -13,16 +14,14 @@ export interface FixedExpenseCandidate {
   merchant: string;
   /** May arrive as a Date or an ISO string (Temporal payload serialization). */
   transactionDate: Date | string;
+  /** The tenant's timezone: it decides which month the transaction is in. */
+  timezone: string;
 }
 
-/**
- * `[start, end)` covering the calendar month immediately before `date`'s month.
- * E.g. a date in June yields `[May 1 00:00, Jun 1 00:00)`.
- */
-export function previousMonthRange(date: Date): { start: Date; end: Date } {
-  const start = new Date(date.getFullYear(), date.getMonth() - 1, 1, 0, 0, 0, 0);
-  const end = new Date(date.getFullYear(), date.getMonth(), 1, 0, 0, 0, 0);
-  return { start, end };
+/** The calendar month immediately before `date`'s, in the timezone. */
+export function previousMonthRange(date: Date, timezone: string): InstantRange {
+  const { year, month } = monthOf(dayInMonth(dayOf(date, timezone), -1, 1));
+  return monthRange(year, month, timezone);
 }
 
 /**
@@ -37,14 +36,13 @@ export async function findInheritedFixedExpense(c: FixedExpenseCandidate): Promi
   const date = c.transactionDate instanceof Date ? c.transactionDate : new Date(c.transactionDate);
   if (Number.isNaN(date.getTime())) return false;
 
-  const { start, end } = previousMonthRange(date);
   const match = await Transaction.exists({
     userId: c.userId,
     category: c.category,
     amount: c.amount,
     merchant: c.merchant,
     isFixedExpense: true,
-    transactionDate: { $gte: start, $lt: end },
+    transactionDate: previousMonthRange(date, c.timezone),
   });
   return match != null;
 }

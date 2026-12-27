@@ -15,7 +15,7 @@ import mongoose from 'mongoose';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 
 import { TransactionService } from '../transaction.service';
-import { boolParam } from '../../utils/request.utils';
+import { TransactionListQuery } from '../../types/transaction.types';
 import { Transaction } from '../../../../temporal-workflows/src/models';
 
 const service = new TransactionService();
@@ -56,14 +56,14 @@ function seed(overrides: Record<string, unknown> = {}) {
   });
 }
 
-test('boolParam: absent, true, false, and invalid values', () => {
-  assert.equal(boolParam(undefined), undefined);
-  assert.equal(boolParam('true'), true);
-  assert.equal(boolParam('false'), false);
-  assert.equal(boolParam('yes'), 'invalid');
-  assert.equal(boolParam('1'), 'invalid');
-  assert.equal(boolParam(['true']), 'invalid');
-  assert.equal(boolParam({ $ne: 'x' }), 'invalid');
+test('a flag is absent, true, false, or rejected', () => {
+  const flag = (isRecurrent?: unknown) => TransactionListQuery.safeParse({ isRecurrent });
+  assert.equal(flag().data?.isRecurrent, undefined);
+  assert.equal(flag('true').data?.isRecurrent, true);
+  assert.equal(flag('false').data?.isRecurrent, false);
+  for (const invalid of ['yes', '1', ['true'], { $ne: 'x' }]) {
+    assert.equal(flag(invalid).success, false, JSON.stringify(invalid));
+  }
 });
 
 test('isFixedExpense=true returns only fixed rows with a filtered total', async () => {
@@ -114,7 +114,7 @@ test('flag filter combines with category and date range', async () => {
   const result = await service.list(USER, {
     ...PAGE,
     isFixedExpense: true,
-    category: 'subscriptions',
+    category: ['subscriptions'],
     startDate: '2026-06-01',
     endDate: '2026-06-30',
   });

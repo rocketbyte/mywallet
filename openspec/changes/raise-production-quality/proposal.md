@@ -49,6 +49,9 @@ These need production access or a real account, so they are not builder tasks:
 - Set `TOKEN_ENCRYPTION_KEY` and the Pub/Sub audience and service account in production.
   The API refuses to start there without them.
 - Set `DEFAULT_TENANT_TZ` for tenants that have not chosen a timezone.
+- Run `npx tsx scripts/sync-indexes.ts` once. The old text index on emails blocks the new one
+  until then. Add `--dry-run` first to see what it would change.
+- Set `CHAT_DAILY_TOKEN_LIMIT` if the default daily limit does not suit you.
 - Run the prompt seed with `--force` for the steps this change edits.
 - Run `npm run eval:ai` once against the real gateway and read the report.
 - Link a Gmail account and confirm that a new bank email arrives.

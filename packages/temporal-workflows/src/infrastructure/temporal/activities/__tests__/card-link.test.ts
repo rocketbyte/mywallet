@@ -169,11 +169,8 @@ test('a recurring copy keeps the card and its role', async () => {
 
   const result = await createRecurringActivities().copyRecurringTransactionsForUserPage({
     userId: USER,
-    sourceStart: new Date(2026, 4, 1),
-    sourceEnd: new Date(2026, 5, 1),
-    targetYear: 2026,
-    targetMonth0: 5,
-    targetYearMonth: '2026-06',
+    sourceDays: { first: '2026-05-01', last: '2026-05-31' },
+    targetDay: '2026-06-15',
     limit: 10,
   });
   assert.equal(result.copied, 2);

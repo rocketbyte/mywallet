@@ -7,9 +7,10 @@
  * offering a raw-transaction tool. All handlers are read-only and read the
  * tenant from the injected scope only.
  */
-import { Transaction } from '../../../models/transaction.model';
 import { monthBudgetFigures } from '../../../shared/budget-limit';
-import { NOT_CARD_PAYMENT, round2 } from '../../../shared/money';
+import { monthDays, monthRange } from '../../../shared/calendar';
+import { categoryTotals, monthTotals, round2 } from '../../../shared/money';
+import { walletSettings } from '../../../shared/wallet-settings';
 import { TransactionAnalysis } from '../../../models/transaction-analysis.model';
 import { AnalysisToolInterface } from '../../../application/interfaces/analysis/financial-analyzer.interface';
 import { MONTHLY_MAX_DAILY_SUMMARIES } from '../../../shared/constants';
@@ -20,13 +21,6 @@ function validYearMonth(args: Record<string, unknown>): { year: number; month: n
   if (!Number.isInteger(year) || year < 1970 || year > 9999) return null;
   if (!Number.isInteger(month) || month < 1 || month > 12) return null;
   return { year, month };
-}
-
-function monthRangeUTC(year: number, month: number): { start: Date; end: Date } {
-  return {
-    start: new Date(Date.UTC(year, month - 1, 1)),
-    end: new Date(Date.UTC(year, month, 1)),
-  };
 }
 
 export function createMonthlyAnalysisTools(): AnalysisToolInterface[] {
@@ -47,18 +41,18 @@ export function createMonthlyAnalysisTools(): AnalysisToolInterface[] {
       async execute(args, scope) {
         const ym = validYearMonth(args);
         if (!ym) return { error: 'year and month (1-12) are required' };
-        const { start, end } = monthRangeUTC(ym.year, ym.month);
+        const { first, last } = monthDays(ym.year, ym.month);
         const docs = await TransactionAnalysis.find({
           userId: scope.userId,
-          analysisDate: { $gte: start, $lt: end },
+          analysisDate: { $gte: new Date(first), $lte: new Date(last) },
         })
           .sort({ analysisDate: 1 })
           .limit(MONTHLY_MAX_DAILY_SUMMARIES)
           .select({ summary: 1, analysisDate: 1 })
           .lean();
         return docs
-          .filter((d: any) => typeof d.summary === 'string' && d.summary.length > 0)
-          .map((d: any) => ({ date: new Date(d.analysisDate).toISOString().slice(0, 10), summary: d.summary }));
+          .filter((d) => d.summary)
+          .map((d) => ({ date: d.analysisDate.toISOString().slice(0, 10), summary: d.summary }));
       },
     },
     {
@@ -77,18 +71,8 @@ export function createMonthlyAnalysisTools(): AnalysisToolInterface[] {
       async execute(args, scope) {
         const ym = validYearMonth(args);
         if (!ym) return { error: 'year and month (1-12) are required' };
-        const { start, end } = monthRangeUTC(ym.year, ym.month);
-        const rows = await Transaction.aggregate<{ _id: 'credit' | 'debit'; total: number }>([
-          { $match: { userId: scope.userId, ...NOT_CARD_PAYMENT, transactionDate: { $gte: start, $lt: end } } },
-          { $group: { _id: '$transactionType', total: { $sum: '$amount' } } },
-        ]);
-        let income = 0;
-        let expenses = 0;
-        for (const row of rows) {
-          if (row._id === 'credit') income = row.total;
-          else if (row._id === 'debit') expenses = row.total;
-        }
-        return { income: round2(income), expenses: round2(expenses), net: round2(income - expenses) };
+        const { income, expenses } = await monthTotals(await walletSettings(scope.userId), ym.year, ym.month);
+        return { income, expenses, net: round2(income - expenses) };
       },
     },
     {
@@ -107,21 +91,8 @@ export function createMonthlyAnalysisTools(): AnalysisToolInterface[] {
       async execute(args, scope) {
         const ym = validYearMonth(args);
         if (!ym) return { error: 'year and month (1-12) are required' };
-        const { start, end } = monthRangeUTC(ym.year, ym.month);
-        const rows = await Transaction.aggregate<{ _id: string; total: number; count: number }>([
-          {
-            $match: {
-              userId: scope.userId,
-              ...NOT_CARD_PAYMENT,
-              transactionType: 'debit',
-              transactionDate: { $gte: start, $lt: end },
-            },
-          },
-          { $group: { _id: '$category', total: { $sum: '$amount' }, count: { $sum: 1 } } },
-          { $sort: { total: -1 } },
-          { $limit: 20 },
-        ]);
-        return rows.map((r) => ({ category: r._id ?? 'Other', total: round2(r.total), count: r.count }));
+        const wallet = await walletSettings(scope.userId);
+        return (await categoryTotals(wallet, monthRange(ym.year, ym.month, wallet.timezone))).slice(0, 20);
       },
     },
     {
@@ -140,7 +111,7 @@ export function createMonthlyAnalysisTools(): AnalysisToolInterface[] {
       async execute(args, scope) {
         const ym = validYearMonth(args);
         if (!ym) return { error: 'year and month (1-12) are required' };
-        return monthBudgetFigures(scope.userId, ym.year, ym.month);
+        return monthBudgetFigures(await walletSettings(scope.userId), ym.year, ym.month);
       },
     },
   ];

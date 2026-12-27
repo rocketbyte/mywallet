@@ -1,25 +1,10 @@
-/**
- * Transaction Repository Interface (Layer 2 - Application)
- * Defines contract for transaction persistence
- * Follows Dependency Inversion Principle
- */
-import { Transaction } from '../../../domain/entities/transaction.entity';
+import type { CardRole } from '../../../models/transaction.model';
 
 export interface TransactionRepositoryInterface {
-  /**
-   * Save a transaction to persistence
-   */
-  save(transaction: Transaction): Promise<Transaction>;
+  save(transaction: NewTransaction): Promise<StoredTransaction>;
 
-  /**
-   * Find transaction by its ID
-   */
-  findById(id: string): Promise<Transaction | null>;
-
-  /**
-   * Find transaction by email ID scoped to a tenant (used for idempotency)
-   */
-  findByEmailId(userId: string, emailId: string): Promise<Transaction | null>;
+  /** Used for idempotency: one email yields at most one transaction per tenant. */
+  findByEmailId(userId: string, emailId: string): Promise<StoredTransaction | null>;
 
   /**
    * Find a recently-stored transaction matching the same exact amount, currency,
@@ -28,17 +13,40 @@ export interface TransactionRepositoryInterface {
    * notification, or two providers deliver one message). The tight window keeps
    * this from suppressing a legitimate repeat charge of the same amount.
    */
-  findRecentDuplicate(criteria: RecentDuplicateCriteria): Promise<Transaction | null>;
+  findRecentDuplicate(criteria: RecentDuplicateCriteria): Promise<StoredTransaction | null>;
+}
 
-  /**
-   * Find all transactions matching filters
-   */
-  findAll(filters?: TransactionFilters): Promise<Transaction[]>;
+export interface StoredTransaction {
+  id: string;
+  merchant: string;
+  amount: number;
+  currency: string;
+}
 
-  /**
-   * Get transaction statistics
-   */
-  getStats(params: StatsParams): Promise<TransactionStats>;
+export interface NewTransaction {
+  userId: string;
+  emailId: string;
+  emailSubject: string;
+  emailDate: Date;
+  emailFrom: string;
+  rawEmailText: string;
+  transactionDate: Date;
+  merchant: string;
+  amount: number;
+  currency: string;
+  category: string;
+  transactionType: 'debit' | 'credit';
+  bankName: string;
+  accountNumber: string;
+  confidence: number;
+  isFixedExpense: boolean;
+  /** Set when the result did not pass the checks against its email. */
+  needsReview?: boolean;
+  creditCardId?: string;
+  cardRole?: CardRole;
+  workflowId: string;
+  workflowRunId: string;
+  extractedData: Record<string, unknown>;
 }
 
 export interface RecentDuplicateCriteria {
@@ -50,42 +58,4 @@ export interface RecentDuplicateCriteria {
   near: Date;
   /** Window size in minutes, applied symmetrically around `near`. */
   windowMinutes: number;
-}
-
-export interface TransactionFilters {
-  startDate?: Date;
-  endDate?: Date;
-  category?: string;
-  minAmount?: number;
-  maxAmount?: number;
-  bankName?: string;
-  transactionType?: 'debit' | 'credit';
-}
-
-export interface StatsParams {
-  startDate?: Date;
-  endDate?: Date;
-  groupBy?: 'category' | 'month' | 'bank';
-}
-
-export interface TransactionStats {
-  totalCount: number;
-  totalAmount: number;
-  averageAmount: number;
-  categories?: CategoryStat[];
-  monthlyStats?: MonthlyStat[];
-}
-
-export interface CategoryStat {
-  category: string;
-  count: number;
-  totalAmount: number;
-  percentage: number;
-}
-
-export interface MonthlyStat {
-  month: number;
-  year: number;
-  count: number;
-  totalAmount: number;
 }

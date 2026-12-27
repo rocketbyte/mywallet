@@ -1,113 +1,47 @@
-import { Request, Response } from 'express';
+import type { Request, Response } from 'express';
+import type { z } from 'zod';
 import { getTemporalClient } from '../config/temporal-client';
 import { emailProcessingWorkflow } from '../../../temporal-workflows/src/workflows';
 import { TASK_QUEUES, WORKFLOW_IDS } from '../../../temporal-workflows/src/shared/constants';
-import { EmailProcessingInput } from '../../../temporal-workflows/src/shared/types';
 import { getDataOwnerId } from '../auth';
-import { logger } from '../utils/logger';
+import { WorkflowService } from '../services/workflow.service';
+import type { StartEmailProcessingSchema } from '../types/workflow.types';
 
 export class WorkflowController {
-  async startEmailProcessing(req: Request, res: Response) {
-    try {
-      const userId = getDataOwnerId(req);
+  private service = new WorkflowService();
 
-      const { searchQuery, maxResults, afterDate } = req.body;
+  async startEmailProcessing(
+    req: Request,
+    res: Response,
+    { body }: { body: z.output<typeof StartEmailProcessingSchema> },
+  ) {
+    const userId = getDataOwnerId(req);
+    const client = await getTemporalClient();
 
-      if (!searchQuery) {
-        return res.status(400).json({
-          error: 'searchQuery is required'
-        });
-      }
+    const ts = new Date().toISOString().replace(/[-:]/g, '').replace('T', '-').slice(0, 15);
+    const workflowId = `${WORKFLOW_IDS.EMAIL_PROCESSING_PREFIX}-${userId}-${ts}`;
 
-      const client = await getTemporalClient();
+    const handle = await client.workflow.start(emailProcessingWorkflow, {
+      taskQueue: TASK_QUEUES.EMAIL_PROCESSING,
+      workflowId,
+      args: [{ userId, workflowId, workflowRunId: '', ...body }],
+    });
 
-      const ts = new Date().toISOString().replace(/[-:]/g, '').replace('T', '-').slice(0, 15);
-      const workflowId = `${WORKFLOW_IDS.EMAIL_PROCESSING_PREFIX}${userId}-${ts}`;
-
-      const handle = await client.workflow.start(emailProcessingWorkflow, {
-        taskQueue: TASK_QUEUES.EMAIL_PROCESSING,
-        workflowId,
-        args: [{
-          userId,
-          workflowId,
-          workflowRunId: '',
-          searchQuery,
-          maxResults,
-          afterDate: afterDate ? new Date(afterDate) : undefined
-        } as EmailProcessingInput]
-      });
-
-      logger.info('Started email processing workflow', { workflowId, userId });
-
-      res.status(202).json({
-        userId,
-        workflowId: handle.workflowId,
-        runId: handle.firstExecutionRunId,
-        status: 'started',
-        message: 'Email processing workflow started successfully'
-      });
-
-    } catch (error) {
-      logger.error('Failed to start workflow', { error });
-      res.status(500).json({
-        error: 'Failed to start workflow',
-        message: error instanceof Error ? error.message : 'Unknown error'
-      });
-    }
+    res.status(202).json({
+      userId,
+      workflowId: handle.workflowId,
+      runId: handle.firstExecutionRunId,
+      status: 'started',
+      message: 'Email processing workflow started successfully',
+    });
   }
 
-  async getWorkflowStatus(req: Request, res: Response) {
-    try {
-      const { workflowId } = req.params;
-
-      const client = await getTemporalClient();
-      const handle = client.workflow.getHandle(workflowId);
-
-      const description = await handle.describe();
-
-      let result = null;
-      if (description.status.name === 'COMPLETED') {
-        result = await handle.result();
-      }
-
-      res.json({
-        workflowId: handle.workflowId,
-        runId: description.runId,
-        status: description.status.name,
-        startTime: description.startTime,
-        closeTime: description.closeTime,
-        result
-      });
-
-    } catch (error) {
-      logger.error('Failed to get workflow status', { error });
-      res.status(500).json({
-        error: 'Failed to get workflow status',
-        message: error instanceof Error ? error.message : 'Unknown error'
-      });
-    }
+  async getWorkflowStatus(req: Request, res: Response, { params }: { params: { workflowId: string } }) {
+    res.json(await this.service.getStatus(getDataOwnerId(req), params.workflowId));
   }
 
-  async cancelWorkflow(req: Request, res: Response) {
-    try {
-      const { workflowId } = req.params;
-
-      const client = await getTemporalClient();
-      const handle = client.workflow.getHandle(workflowId);
-
-      await handle.cancel();
-
-      res.json({
-        workflowId,
-        status: 'cancelled'
-      });
-
-    } catch (error) {
-      logger.error('Failed to cancel workflow', { error });
-      res.status(500).json({
-        error: 'Failed to cancel workflow',
-        message: error instanceof Error ? error.message : 'Unknown error'
-      });
-    }
+  async cancelWorkflow(req: Request, res: Response, { params }: { params: { workflowId: string } }) {
+    await this.service.cancel(getDataOwnerId(req), params.workflowId);
+    res.json({ workflowId: params.workflowId, status: 'cancelled' });
   }
 }

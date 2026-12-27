@@ -10,11 +10,11 @@
  *   3. Extract the outermost {...} or [...] block and parse that.
  * Throws only when no JSON can be recovered at all.
  */
-export function parseJsonContent(content: string): any {
+export function parseJsonContent(content: string): unknown {
   const trimmed = content.trim();
 
   try {
-    return JSON.parse(trimmed);
+    return JSON.parse(trimmed) as unknown;
   } catch {
     // fall through to fence/substring recovery
   }
@@ -23,7 +23,7 @@ export function parseJsonContent(content: string): any {
   const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)\s*```/i);
   if (fenced) {
     try {
-      return JSON.parse(fenced[1].trim());
+      return JSON.parse(fenced[1].trim()) as unknown;
     } catch {
       // fall through
     }
@@ -39,7 +39,7 @@ export function parseJsonContent(content: string): any {
     const close = open === '{' ? '}' : ']';
     const end = trimmed.lastIndexOf(close);
     if (end > start) {
-      return JSON.parse(trimmed.slice(start, end + 1));
+      return JSON.parse(trimmed.slice(start, end + 1)) as unknown;
     }
   }
 
