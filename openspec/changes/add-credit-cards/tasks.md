@@ -12,6 +12,3 @@
 - [ ] Reproduce annexes I–IV of the regulator's method
 - [ ] Month-end cycle dates, loans, over-limit, payment split
 - [ ] Tenant isolation, sensitive-data rejection, payment not double-counted, budget cost
-
-## Cross-repo handoff
-- [ ] Verify the mintly-app change against the running API
