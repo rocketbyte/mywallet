@@ -9,6 +9,3 @@
 ## Tests
 - [x] Balance with income above and below the budget
 - [x] Analysis snapshot reads live spending
-
-## Cross-repo handoff
-- [ ] Verify the mintly-app change against the running API
