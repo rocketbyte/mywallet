@@ -18,7 +18,11 @@ import {
 import {
   EMAIL_REGEX,
   SUPPORTED_LANGUAGES,
+  SUPPORTED_THEMES,
   isLanguage,
+  isTheme,
+  parseAlertPreferencesPatch,
+  resolveAlertPreferences,
   type ConnectInput,
   type MeDTO,
 } from '../types/auth.types';
@@ -36,6 +40,8 @@ type LeanUser = Pick<
   | 'createdAt'
   | 'tenantId'
   | 'language'
+  | 'theme'
+  | 'alertPreferences'
 >;
 
 export class AuthController {
@@ -59,29 +65,64 @@ export class AuthController {
   }
 
   /**
-   * Update mutable fields on the authenticated user. Currently only the UI
-   * `language` preference is editable. Validates the value against the
-   * supported-language set and rejects anything else deterministically.
+   * Update mutable fields on the authenticated user. The editable UI
+   * preferences are `language`, `theme`, and `alertPreferences`; any subset may
+   * be supplied. Each provided value is validated and anything else is rejected
+   * deterministically with no write. A partial `alertPreferences` merges over
+   * the stored value, leaving unspecified keys unchanged.
    */
   async updateMe(req: Request, res: Response): Promise<void> {
     try {
       const id = getUserId(req);
-      const { language } = (req.body ?? {}) as { language?: unknown };
+      const { language, theme, alertPreferences } = (req.body ?? {}) as {
+        language?: unknown;
+        theme?: unknown;
+        alertPreferences?: unknown;
+      };
 
-      if (language === undefined) {
+      if (language === undefined && theme === undefined && alertPreferences === undefined) {
         res.status(400).json({ error: 'No updatable fields provided' });
         return;
       }
-      if (!isLanguage(language)) {
-        res.status(400).json({
-          error: `Unsupported language. Expected one of: ${SUPPORTED_LANGUAGES.join(', ')}`,
-        });
-        return;
+
+      // Dotted paths so a partial alertPreferences patch merges per-key without
+      // clobbering unspecified keys.
+      const update: Record<string, unknown> = {};
+
+      if (language !== undefined) {
+        if (!isLanguage(language)) {
+          res.status(400).json({
+            error: `Unsupported language. Expected one of: ${SUPPORTED_LANGUAGES.join(', ')}`,
+          });
+          return;
+        }
+        update.language = language;
+      }
+
+      if (theme !== undefined) {
+        if (!isTheme(theme)) {
+          res.status(400).json({
+            error: `Unsupported theme. Expected one of: ${SUPPORTED_THEMES.join(', ')}`,
+          });
+          return;
+        }
+        update.theme = theme;
+      }
+
+      if (alertPreferences !== undefined) {
+        const parsed = parseAlertPreferencesPatch(alertPreferences);
+        if ('error' in parsed) {
+          res.status(400).json({ error: parsed.error });
+          return;
+        }
+        for (const [key, value] of Object.entries(parsed.patch)) {
+          update[`alertPreferences.${key}`] = value;
+        }
       }
 
       const doc = await User.findByIdAndUpdate(
         id,
-        { $set: { language } },
+        { $set: update },
         { new: true },
       ).lean();
       if (!doc) {
@@ -119,6 +160,8 @@ export class AuthController {
       tenantId: tenant ? String(tenant._id) : undefined,
       role,
       language: isLanguage(doc.language) ? doc.language : undefined,
+      theme: isTheme(doc.theme) ? doc.theme : undefined,
+      alertPreferences: resolveAlertPreferences(doc.alertPreferences),
     };
   }
 
