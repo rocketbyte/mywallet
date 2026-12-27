@@ -26,7 +26,8 @@ docs/
 # Tests
 **/*.test.ts
 **/*.spec.ts
-__tests__/
+**/__tests__/
+packages/backend-apis/src/evals/
 coverage/
 
 # CI/CD
