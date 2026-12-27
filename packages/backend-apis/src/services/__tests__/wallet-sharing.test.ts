@@ -206,7 +206,8 @@ test('maskBudgetForMember nulls budget-derived values and adds progress', () => 
     id: 'b1', userId: 'u1', year: 2026, month: 6,
     periodStart: '2026-06-01', periodEnd: '2026-06-30',
     isCarriedForward: false,
-    totalBudget: 1000, totalSpent: 400, balance: 600, limitAmount: 1000,
+    totalBudget: 1000, totalSpent: 400, balance: 600, balanceBasis: 'budget', limitAmount: 1000,
+    cardCosts: 0,
     locked: false,
     categories: [
       { category: 'Food', budget: 200, spent: 50, transactionCount: 3 },
@@ -219,6 +220,7 @@ test('maskBudgetForMember nulls budget-derived values and adds progress', () => 
   assert.equal(masked.totalBudget, null);
   assert.equal(masked.limitAmount, null);
   assert.equal(masked.balance, null);
+  assert.equal(masked.balanceBasis, null);
   assert.equal(masked.budgetHidden, true);
   assert.equal(masked.progressPercent, 40);
   assert.equal(masked.totalSpent, 400, 'spent stays visible');

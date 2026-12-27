@@ -1,7 +1,11 @@
-import { Transaction, Tenant, Budget } from '../../../../temporal-workflows/src/models';
+import { Transaction, Tenant } from '../../../../temporal-workflows/src/models';
+import { NOT_CARD_PAYMENT, monthTotals, round2 } from '../../../../temporal-workflows/src/shared/money';
+import { BudgetService } from '../budget.service';
 import { escapeRegex } from '../../utils/request.utils';
 import { utcDayRange } from '../../utils/date.utils';
 import type { ToolExecutor } from '../../types/chat.types';
+
+const budgetService = new BudgetService();
 
 export const TOOL_EXECUTORS: Record<string, ToolExecutor> = {
   async query_transactions(userId, input) {
@@ -12,8 +16,8 @@ export const TOOL_EXECUTORS: Record<string, ToolExecutor> = {
     if (range) query.transactionDate = range;
 
     if (typeof input.category === 'string' && input.category) query.category = input.category;
-    if (input.type === 'income') query.transactionType = 'credit';
-    if (input.type === 'expense') query.transactionType = 'debit';
+    if (input.type === 'income') Object.assign(query, NOT_CARD_PAYMENT, { transactionType: 'credit' });
+    if (input.type === 'expense') Object.assign(query, NOT_CARD_PAYMENT, { transactionType: 'debit' });
     if (typeof input.merchantContains === 'string' && input.merchantContains.trim()) {
       query.merchant = { $regex: escapeRegex(input.merchantContains.trim()), $options: 'i' };
     }
@@ -21,7 +25,7 @@ export const TOOL_EXECUTORS: Record<string, ToolExecutor> = {
     const docs = await Transaction.find(query)
       .sort({ transactionDate: -1 })
       .limit(limit)
-      .select('_id transactionDate merchant amount currency category transactionType bankName note')
+      .select('_id transactionDate merchant amount currency category transactionType cardRole bankName note')
       .lean();
 
     return {
@@ -33,7 +37,12 @@ export const TOOL_EXECUTORS: Record<string, ToolExecutor> = {
         amount: d.transactionType === 'credit' ? Math.abs(d.amount) : -Math.abs(d.amount),
         currency: d.currency,
         category: d.category,
-        type: d.transactionType === 'credit' ? 'income' : 'expense',
+        type:
+          d.cardRole === 'payment'
+            ? 'card_payment'
+            : d.transactionType === 'credit'
+            ? 'income'
+            : 'expense',
         bank: d.bankName,
         note: d.note,
       })),
@@ -53,7 +62,7 @@ export const TOOL_EXECUTORS: Record<string, ToolExecutor> = {
         : '$category';
 
     const rows = await Transaction.aggregate([
-      { $match: { userId, transactionDate: range } },
+      { $match: { userId, ...NOT_CARD_PAYMENT, transactionDate: range } },
       {
         $group: {
           _id: groupExpr,
@@ -94,29 +103,23 @@ export const TOOL_EXECUTORS: Record<string, ToolExecutor> = {
   },
 
   async get_budget(userId) {
+    const now = new Date();
     const [tenant, budget] = await Promise.all([
-      Tenant.findOne({ userId }).lean(),
-      Budget.findOne({ userId }).sort({ createdAt: -1 }).lean(),
+      Tenant.findOne({ primaryUserId: userId }).lean(),
+      budgetService.getCurrent(userId),
     ]);
-
-    const monthStart = startOfCurrentMonth();
-    const [agg] = await Transaction.aggregate([
-      {
-        $match: {
-          userId,
-          transactionDate: { $gte: monthStart },
-          transactionType: 'debit',
-        },
-      },
-      { $group: { _id: null, spent: { $sum: '$amount' } } },
-    ]);
-    const spent = round2(agg?.spent ?? 0);
+    // The budget screen's own figures; without a budget there is no limit to report.
+    const spent =
+      budget?.totalSpent ??
+      (await monthTotals(userId, now.getFullYear(), now.getMonth() + 1)).expenses;
 
     return {
       currency: tenant?.currency ?? 'USD',
-      monthlyLimit: tenant?.budgetLimit ?? 0,
+      monthlyLimit: budget?.totalBudget ?? null,
       spentThisMonth: spent,
-      remaining: round2((tenant?.budgetLimit ?? 0) - spent),
+      cardCosts: budget?.cardCosts ?? null,
+      remaining: budget?.balance ?? null,
+      balanceBasis: budget?.balanceBasis ?? null,
       hasCustomBudget: !!budget,
     };
   },
@@ -136,13 +139,4 @@ function clampInt(value: unknown, min: number, max: number, fallback: number): n
 
 function toIsoDate(d: Date): string {
   return new Date(d).toISOString().slice(0, 10);
-}
-
-function round2(n: number): number {
-  return Math.round(n * 100) / 100;
-}
-
-function startOfCurrentMonth(): Date {
-  const now = new Date();
-  return new Date(now.getFullYear(), now.getMonth(), 1, 0, 0, 0, 0);
 }

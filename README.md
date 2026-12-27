@@ -13,6 +13,7 @@ An intelligent expense tracking system that uses Temporal workflows to orchestra
 - **Pattern Matching**: Configurable email patterns for different banks
 - **REST API**: Query transactions, emails, and manage schedules via HTTP endpoints
 - **Email Query API**: Search and filter stored emails with pagination
+- **Credit Cards**: What to pay and by when, the interest and fees to expect, and card costs in the budget
 - **Duplicate Prevention**: Emails are deduplicated by Gmail message ID
 - **OAuth Token Management**: Automatic refresh token handling for Gmail API
 
@@ -311,6 +312,21 @@ GET /api/emails/search?q=credito&limit=20
 ```
 GET /api/emails/stats
 ```
+
+### Credit Cards
+
+```
+GET    /api/credit-cards
+POST   /api/credit-cards
+GET    /api/credit-cards/:id
+PATCH  /api/credit-cards/:id
+DELETE /api/credit-cards/:id
+GET    /api/credit-cards/:id/payment-preview?amount=12000
+```
+
+Register a card with its terms and its latest statement; the balance then follows the
+transactions linked to it (`creditCardId`, `cardRole` on `/api/transactions`). Send only
+the last four digits: a full card number, verification code or PIN is rejected.
 
 ### Gmail Sync (Real-time)
 

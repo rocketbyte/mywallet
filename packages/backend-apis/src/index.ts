@@ -10,7 +10,7 @@ import { config } from './config/environment';
 import routes from './routes';
 import { errorHandler } from './middleware/error-handler';
 import { baselineLimiter } from './middleware/rate-limit';
-import { logger, redact } from './utils/logger';
+import { loggableInput, logger } from './utils/logger';
 import { swaggerSpec } from './config/swagger';
 import { redocMiddleware } from './middleware/redoc';
 import { docsAuth } from './middleware/docs-auth';
@@ -130,8 +130,8 @@ app.use(express.json({ limit: config.bodyLimits.json }));
 
 app.use((req, res, next) => {
   logger.info(`${req.method} ${req.path}`, {
-    query: redact(req.query),
-    body: redact(req.body)
+    query: loggableInput(req.path, req.query),
+    body: loggableInput(req.path, req.body)
   });
   next();
 });

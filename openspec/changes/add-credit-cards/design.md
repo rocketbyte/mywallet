@@ -45,13 +45,52 @@ We follow the table.
 - **Estimated charges are not transactions.** They are reported next to recorded
   spending, never mixed into category totals.
 - **A cost enters the budget only when it is certain**: charges on a statement that
-  closed this month, and, for one still to close this month, only after its due date
-  passed unpaid. Before that, the interest is avoidable and is shown on the card.
+  closed this month, and, for one still to close this month, its loan interest and the
+  over-limit fee so far. Its card interest and late fee join only after the due date
+  passed unpaid. Before that, they are avoidable and are shown on the card. (Corrected
+  while building: the first version held everything back until the due date, so a card that
+  closes on the last day of the month never showed its loan interest in any month.)
 - **`cardRole` is stored on the transaction**, so every total excludes payments with
   one shared filter. Deleting a card keeps the role: old payments must not turn back
   into expenses.
+- **The entered statement must fall on the statement day.** Every later date derives from
+  that day, so an anchor off it would create a cycle of a few days. Changing the statement
+  day therefore needs a matching statement in the same request.
+- **Refunds pay a card down like payments do**, as the Instructivo treats credits.
+- **A due day can fall after the next closing** when February clamps it (closes 28, due 31).
+  Interest then stays avoidable until the due date passes, as the spec requires, and the
+  minimum is not overdue before it.
+- **Plans follow the statement.** `paymentsBilled` counts instalments up to the entered
+  statement, so a newer statement sent without `loans` advances it, and a plan that ended
+  before that statement is removed.
+- **Registration links by the ingestion rule**, over all stored transactions, so past
+  transfers to the card also stop counting as expenses.
+- **The payment preview is a GET.** It changes nothing, and members of a shared wallet,
+  who are limited to reads, can use it.
+
+- **Card numbers in transactions.** Bank account numbers are normal there, so only a text
+  that looks like a real card number (length, first digit, check digit) is rejected.
+
+## Known limits
+- When a card is due on its closing day and that is the month's last, its interest is known
+  only the next day, and belongs to the month that just ended.
+- An entered statement's interest and fees count whole in the month it closed. If they
+  include charges left unpaid from the month before, that part was already counted there.
+- A bank alert for interest or a fee is ingested as a purchase, on top of the estimate,
+  until the next statement is entered.
+
+- A late fee by rate counts the days between the due date and the next closing. When the due
+  day equals the statement day there are none, so none is estimated.
+- Changing a card's last four digits keeps the transactions already linked, because a
+  reissued card has the same history. After a typing mistake, clear the card on each wrong
+  transaction.
 
 ## Security
 Only the last four digits are accepted. Requests carrying a full number, CVV or PIN are
-rejected, including long digit runs typed in a text field. Card verification codes must
+rejected, including 12 or more digits, or a code or PIN written with its name
+("CVV 123"), typed in a text field. A bare three or four digit code in a name cannot be
+told from the last four digits, so it is not caught. Card verification codes must
 never be stored (PCI DSS requirement 3).
+Unknown fields are rejected too, so a code or PIN under any name fails, and the request
+logger never writes a card request. Logs and error messages also hide card numbers
+sent anywhere else.

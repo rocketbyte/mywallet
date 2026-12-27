@@ -16,10 +16,13 @@ import mongoose from 'mongoose';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 
 import { BudgetService } from '../budget.service';
-import { Budget, Transaction } from '../../../../temporal-workflows/src/models';
+import { TOOL_EXECUTORS } from '../chat/chat.tools';
+import { maskBudgetForMember } from '../../utils/budget-visibility';
+import { Budget, Tenant, Transaction } from '../../../../temporal-workflows/src/models';
 
 const service = new BudgetService();
 const USER = 'user-budget';
+const TENANT_USER = new mongoose.Types.ObjectId().toString();
 
 let mongod: MongoMemoryServer;
 
@@ -144,4 +147,70 @@ test('totalSpent counts unbudgeted categories so remaining money is correct', as
   const dto = await service.getCurrent(USER);
   assert.equal(dto!.totalSpent, 350);
   assert.equal(dto!.balance, 150);
+});
+
+async function seedCredit(amount: number) {
+  await Transaction.create({
+    userId: USER,
+    transactionDate: new Date(CUR_YEAR, CUR_MONTH - 1, 15, 12, 0, 0),
+    merchant: 'Salary',
+    amount,
+    currency: 'USD',
+    category: 'income',
+    transactionType: 'credit',
+    emailId: `c-${Math.random()}`,
+  });
+}
+
+for (const [label, income, balance, basis] of [
+  ['above', 3000, 2600, 'income'],
+  ['below', 200, 600, 'budget'],
+  ['equal to', 1000, 600, 'budget'],
+] as const) {
+  test(`balance with income ${label} the budget`, async () => {
+    await seedBudget(CUR_YEAR, CUR_MONTH, { Food: 1000 });
+    await seedCredit(income);
+    await seedDebit(CUR_YEAR, CUR_MONTH, 'Food', 400);
+
+    const dto = await service.getCurrent(USER);
+    assert.equal(dto!.balance, balance);
+    assert.equal(dto!.balanceBasis, basis);
+  });
+}
+
+test('a member with hidden budget values gets neither balance nor its basis', async () => {
+  await seedBudget(CUR_YEAR, CUR_MONTH, { Food: 1000 });
+  await seedCredit(3000);
+
+  const masked = maskBudgetForMember((await service.getCurrent(USER))!);
+  assert.equal(masked.balance, null);
+  assert.equal(masked.balanceBasis, null);
+});
+
+test('the chat budget tool returns the same figures as the budget endpoint', async () => {
+  await seedBudget(PREV_YEAR, PREV_MONTH, { Food: 1000 });
+  await seedDebit(CUR_YEAR, CUR_MONTH, 'Food', 400);
+  await Tenant.create({ primaryUserId: TENANT_USER, type: 'individual', currency: 'EUR' });
+  await Budget.updateMany({ userId: USER }, { $set: { userId: TENANT_USER } });
+  await Transaction.updateMany({ userId: USER }, { $set: { userId: TENANT_USER } });
+
+  const dto = (await service.getCurrent(TENANT_USER))!;
+  assert.deepEqual(await TOOL_EXECUTORS.get_budget(TENANT_USER, {}), {
+    currency: 'EUR',
+    monthlyLimit: dto.totalBudget,
+    spentThisMonth: dto.totalSpent,
+    cardCosts: 0,
+    remaining: 600,
+    balanceBasis: 'budget',
+    hasCustomBudget: true,
+  });
+});
+
+test('the chat budget tool reports no limit, not zero, without a budget', async () => {
+  await seedDebit(CUR_YEAR, CUR_MONTH, 'Food', 40);
+  await Transaction.updateMany({ userId: USER }, { $set: { userId: TENANT_USER } });
+  const out = (await TOOL_EXECUTORS.get_budget(TENANT_USER, {})) as Record<string, unknown>;
+  assert.equal(out.monthlyLimit, null);
+  assert.equal(out.remaining, null);
+  assert.equal(out.spentThisMonth, 40);
 });

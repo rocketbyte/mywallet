@@ -20,8 +20,12 @@ const controller = new BudgetController();
  *     responses:
  *       200:
  *         description: >
- *           Effective budget with live `totalSpent` and `balance`
- *           (`balance = totalBudget − totalSpent`), or `{ budget: null }`.
+ *           Effective budget with live `totalSpent`, `cardCosts` (the month's
+ *           estimated card interest, penalties and loan interest, not part of
+ *           `totalSpent`), `balance`
+ *           (`max(month's income, totalBudget) − totalSpent − cardCosts`) and `balanceBasis`
+ *           (`income` | `budget`), or `{ budget: null }`. `balance` and
+ *           `balanceBasis` are null for members who cannot see budget values.
  *       500:
  *         $ref: '#/components/responses/ServerError'
  */

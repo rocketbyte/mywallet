@@ -20,7 +20,6 @@ import { Context } from '@temporalio/activity';
 import { DependencyContainer } from 'tsyringe';
 
 import { Transaction } from '../../../models/transaction.model';
-import { Budget } from '../../../models/budget.model';
 import { TransactionAnalysis } from '../../../models/transaction-analysis.model';
 import { Tenant } from '../../../models/tenant.model';
 import { User } from '../../../models/user.model';
@@ -34,6 +33,8 @@ import {
 } from '../../../shared/types';
 import { PIPELINE_STEP_KEYS, ANALYSIS_PRIOR_SUMMARIES } from '../../../shared/constants';
 import { resolveAnalysisLanguage } from '../../../shared/analysis-i18n';
+import { monthBudgetFigures } from '../../../shared/budget-limit';
+import { NOT_CARD_PAYMENT, round2 } from '../../../shared/money';
 
 /**
  * Tenant's preferred report language. userId is the User _id; an invalid id
@@ -93,10 +94,6 @@ function daysRemainingInMonth(referenceISODate: string): number {
   return lastDay - d.getUTCDate();
 }
 
-function round2(n: number): number {
-  return Math.round(n * 100) / 100;
-}
-
 export function createAnalysisActivities(container: DependencyContainer) {
   const analyzerRegistry = container.resolve<FinancialAnalyzerRegistry>('FinancialAnalyzerRegistry');
   const pipelineStepRepo = container.resolve<PipelineStepRepositoryInterface>(
@@ -128,6 +125,7 @@ export function createAnalysisActivities(container: DependencyContainer) {
 
       const transactionsDocs = await Transaction.find({
         userId,
+        ...NOT_CARD_PAYMENT,
         transactionDate: { $gte: dayStart, $lt: dayEnd },
       })
         .sort({ transactionDate: 1 })
@@ -153,7 +151,7 @@ export function createAnalysisActivities(container: DependencyContainer) {
 
       // Balance = lifetime credits − lifetime debits for this user.
       const balanceRows = await Transaction.aggregate<{ _id: 'credit' | 'debit'; total: number }>([
-        { $match: { userId } },
+        { $match: { userId, ...NOT_CARD_PAYMENT } },
         { $group: { _id: '$transactionType', total: { $sum: '$amount' } } },
       ]);
       let credits = 0;
@@ -164,21 +162,14 @@ export function createAnalysisActivities(container: DependencyContainer) {
       }
       const balance = round2(credits - debits);
 
-      // Current-month budget snapshot.
-      const ref = dayStart;
-      const month = ref.getUTCMonth() + 1;
-      const year = ref.getUTCFullYear();
-      const budget = await Budget.findOne({ userId, year, month }).lean();
-      const budgetSnapshot = budget
-        ? {
-            totalBudget: round2(budget.totalBudget ?? 0),
-            totalSpent: round2(budget.totalSpent ?? 0),
-            percentUsed:
-              budget.totalBudget && budget.totalBudget > 0
-                ? round2(((budget.totalSpent ?? 0) / budget.totalBudget) * 100)
-                : 0,
-            daysRemainingInPeriod: daysRemainingInMonth(analysisDate),
-          }
+      // Current-month budget snapshot, as the budget screen shows it.
+      const figures = await monthBudgetFigures(
+        userId,
+        dayStart.getUTCFullYear(),
+        dayStart.getUTCMonth() + 1,
+      );
+      const budgetSnapshot = figures
+        ? { ...figures, daysRemainingInPeriod: daysRemainingInMonth(analysisDate) }
         : null;
 
       // Prior summaries, oldest-first.

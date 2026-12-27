@@ -1,8 +1,14 @@
 import { Request, Response } from 'express';
-import { TransactionService, FixedExpenseOnIncomeError } from '../services/transaction.service';
+import {
+  TransactionService,
+  FixedExpenseOnIncomeError,
+  InvalidCardLinkError,
+} from '../services/transaction.service';
 import { BudgetService } from '../services/budget.service';
 import { getDataOwnerId, isBudgetHidden } from '../auth';
 import { boolParam, parsePagination, scalarParam } from '../utils/request.utils';
+import { CARD_ROLES } from '../../../temporal-workflows/src/models';
+import { looksLikeCardNumber } from '../utils/sensitive-data';
 import { logger } from '../utils/logger';
 import {
   isTransactionCategoryKey,
@@ -32,6 +38,21 @@ function validateWritePayload(body: any): string | null {
   }
   if (body.isRecurrent !== undefined && typeof body.isRecurrent !== 'boolean') {
     return 'isRecurrent must be a boolean';
+  }
+  if (body.creditCardId != null && typeof body.creditCardId !== 'string') {
+    return 'creditCardId must be a string or null';
+  }
+  if (body.cardRole != null && !CARD_ROLES.includes(body.cardRole)) {
+    return `cardRole must be one of: ${CARD_ROLES.join(', ')}`;
+  }
+  // Numbers too: the database would store one sent here as text. An object would fail
+  // there instead, with an error that repeats its content in the logs.
+  const texts = [body.merchant, body.note, body.account, body.subcategory, body.currency];
+  if (texts.some((text) => typeof text === 'object' && text !== null)) {
+    return 'merchant, note, account, subcategory and currency must be text';
+  }
+  if ([...texts, body.amount].some((text) => text != null && looksLikeCardNumber(String(text)))) {
+    return 'Never send a full card number. Use only its last four digits';
   }
   return null;
 }
@@ -83,7 +104,7 @@ export class TransactionController {
       const transaction = await this.service.create(getDataOwnerId(req), req.body);
       res.status(201).json({ transaction });
     } catch (error) {
-      if (error instanceof FixedExpenseOnIncomeError) {
+      if (error instanceof FixedExpenseOnIncomeError || error instanceof InvalidCardLinkError) {
         return res.status(400).json({ error: error.message });
       }
       logger.error('Failed to create transaction', { error });
@@ -112,7 +133,7 @@ export class TransactionController {
       if (!transaction) return res.status(404).json({ error: 'Transaction not found' });
       res.json({ transaction });
     } catch (error) {
-      if (error instanceof FixedExpenseOnIncomeError) {
+      if (error instanceof FixedExpenseOnIncomeError || error instanceof InvalidCardLinkError) {
         return res.status(400).json({ error: error.message });
       }
       logger.error('Failed to update transaction', { error });
@@ -145,14 +166,7 @@ export class TransactionController {
     try {
       const userId = getDataOwnerId(req);
       const budget = await this.budgetService.getCurrent(userId);
-      const pace = await this.service.getSpendingPace(
-        userId,
-        {
-          startDate: scalarParam(req.query.startDate),
-          endDate: scalarParam(req.query.endDate),
-        },
-        budget?.totalBudget ?? 0,
-      );
+      const pace = await this.service.getSpendingPace(userId, budget?.totalBudget ?? 0);
       // Members of a wallet that hides budget values get the pace status
       // and spend-derived figures, but every budget-derived number is
       // nulled — any of them would let the budget be back-derived.

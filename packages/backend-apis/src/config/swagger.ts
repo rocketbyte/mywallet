@@ -30,6 +30,7 @@ This API provides powerful tools to interact with your financial data, automate 
       { name: 'Gmail', description: 'Gmail OAuth and real-time synchronization' },
       { name: 'Emails', description: 'Financial email storage and searching' },
       { name: 'Pipeline', description: 'AI pipeline — manage prompts and manually trigger transaction extraction' },
+      { name: 'Credit cards', description: 'Card balances, amounts due, interest and payment previews' },
       { name: 'Workflows', description: 'Temporal background processing — trigger and monitor runs' },
       { name: 'System', description: 'Platform health and diagnostics' },
     ],

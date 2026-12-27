@@ -131,3 +131,20 @@ test('getBalance.variableExpenses excludes fixed and respects the date range', a
   assert.equal(balance.debits, 1800, 'all June expenses');
   assert.equal(balance.variableExpenses, 600, 'June non-fixed expenses only');
 });
+
+for (const [label, patch] of [
+  ['transactionType', { transactionType: 'credit' }],
+  ['legacy isIncome', { isIncome: true }],
+  ['with the mark sent as false, as a full edit form does', { transactionType: 'credit', isFixedExpense: false }],
+] as const) {
+  test(`changing a fixed expense to income (${label}) clears the mark on that row only`, async () => {
+    const sibling = await service.create(USER, { ...baseDraft, transactionDate: '2026-05-05', transactionType: 'debit', isFixedExpense: true });
+    const tx = await service.create(USER, { ...baseDraft, transactionType: 'debit', isFixedExpense: true });
+
+    const updated = await service.update(USER, tx.id, patch);
+
+    assert.equal(updated!.isIncome, true);
+    assert.equal(updated!.isFixedExpense, false);
+    assert.equal((await service.getById(USER, sibling.id))!.isFixedExpense, true);
+  });
+}

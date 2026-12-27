@@ -25,7 +25,6 @@ import { DependencyContainer } from 'tsyringe';
 import { createHash } from 'node:crypto';
 
 import { Transaction } from '../../../models/transaction.model';
-import { Budget } from '../../../models/budget.model';
 import { TransactionAnalysis } from '../../../models/transaction-analysis.model';
 import { MonthlyAnalysis } from '../../../models/monthly-analysis.model';
 import { Tenant } from '../../../models/tenant.model';
@@ -43,6 +42,8 @@ import {
   MONTHLY_MAX_DAILY_SUMMARIES,
 } from '../../../shared/constants';
 import { resolveAnalysisLanguage } from '../../../shared/analysis-i18n';
+import { monthBudgetFigures } from '../../../shared/budget-limit';
+import { NOT_CARD_PAYMENT, round2 } from '../../../shared/money';
 import { resolveUserLanguage } from './analysis.activities';
 
 /** Current calendar year/month (month 1-based) in UTC. */
@@ -88,10 +89,6 @@ function daysRemainingInTargetMonth(year: number, month: number): number {
   if (year === curY && month === curM) return Math.max(0, lastDay - now.getUTCDate());
   const isPast = year < curY || (year === curY && month < curM);
   return isPast ? 0 : lastDay;
-}
-
-function round2(n: number): number {
-  return Math.round(n * 100) / 100;
 }
 
 /**
@@ -150,7 +147,7 @@ export function createMonthlyAnalysisActivities(container: DependencyContainer) 
 
       // Month totals via aggregation — numeric only, no model involvement.
       const totalRows = await Transaction.aggregate<{ _id: 'credit' | 'debit'; total: number }>([
-        { $match: { userId, transactionDate: { $gte: monthStart, $lt: monthEnd } } },
+        { $match: { userId, ...NOT_CARD_PAYMENT, transactionDate: { $gte: monthStart, $lt: monthEnd } } },
         { $group: { _id: '$transactionType', total: { $sum: '$amount' } } },
       ]);
       let income = 0;
@@ -163,7 +160,7 @@ export function createMonthlyAnalysisActivities(container: DependencyContainer) 
 
       // Balance = lifetime credits − lifetime debits for this user.
       const balanceRows = await Transaction.aggregate<{ _id: 'credit' | 'debit'; total: number }>([
-        { $match: { userId } },
+        { $match: { userId, ...NOT_CARD_PAYMENT } },
         { $group: { _id: '$transactionType', total: { $sum: '$amount' } } },
       ]);
       let credits = 0;
@@ -174,21 +171,11 @@ export function createMonthlyAnalysisActivities(container: DependencyContainer) 
       }
       const balance = round2(credits - debits);
 
-      // Current-month budget snapshot for the target month. `totalSpent` MUST be
-      // the month's ACTUAL expenses (the same number we show the model in
-      // `totals.expenses`), not the possibly-stale stored `Budget.totalSpent`.
-      // Otherwise the model sees two different "spent" figures and hallucinates
-      // the budget comparison.
-      const budget = await Budget.findOne({ userId, year, month }).lean();
-      const totalBudgetAmount = round2(budget?.totalBudget ?? 0);
-      const budgetSnapshot: MonthlyAnalysisBudgetSnapshot | null = budget
-        ? {
-            totalBudget: totalBudgetAmount,
-            totalSpent: totals.expenses,
-            percentUsed:
-              totalBudgetAmount > 0 ? round2((totals.expenses / totalBudgetAmount) * 100) : 0,
-            daysRemainingInPeriod: daysRemainingInTargetMonth(year, month),
-          }
+      // Budget snapshot for the target month, as the budget screen shows it:
+      // effective (possibly carried-forward) cap and live spending.
+      const figures = await monthBudgetFigures(userId, year, month);
+      const budgetSnapshot: MonthlyAnalysisBudgetSnapshot | null = figures
+        ? { ...figures, daysRemainingInPeriod: daysRemainingInTargetMonth(year, month) }
         : null;
 
       // The month's daily short summaries, oldest-first. The only narrative

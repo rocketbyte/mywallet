@@ -1,4 +1,5 @@
 import winston from 'winston';
+import { looksLikeCardNumber } from './sensitive-data';
 import { config } from '../config/environment';
 
 export const logger = winston.createLogger({
@@ -44,12 +45,23 @@ const REDACTED_KEYS = new Set([
 const REDACTED = '[REDACTED]';
 
 /**
+ * A request's body or query as it may be logged. Card requests are never logged: a
+ * client can send a card number or PIN by mistake, and it must not outlive the rejection.
+ */
+export function loggableInput(path: string, input: unknown): unknown {
+  return /^\/api\/credit-cards/i.test(path) ? REDACTED : redact(input);
+}
+
+/**
  * Deep-clones `value`, replacing any secret-bearing field (see REDACTED_KEYS)
- * with a placeholder so request bodies/headers can be logged without leaking
+ * or text that looks like a card number with a placeholder so request bodies/headers can be logged without leaking
  * OAuth tokens, credentials, or bearer tokens. Guards against cycles and caps
  * recursion depth so a hostile payload can't blow the stack.
  */
 export function redact(value: unknown, depth = 0, seen = new WeakSet<object>()): unknown {
+  if (typeof value === 'string' || typeof value === 'number') {
+    return looksLikeCardNumber(String(value)) ? REDACTED : value;
+  }
   if (value === null || typeof value !== 'object') return value;
   if (depth > 8) return '[Truncated]';
   if (seen.has(value as object)) return '[Circular]';

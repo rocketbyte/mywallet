@@ -29,6 +29,8 @@ import { MonthlyFinancialAnalyzer } from '../../../analysis/monthly-financial.an
 
 // Activity Context.heartbeat needs a context — patch it with a no-op so the
 // production code can call heartbeat() without a Temporal runtime.
+import { createDailyAnalysisTools } from '../../../analysis/tools/daily.tools';
+import { createMonthlyAnalysisTools } from '../../../analysis/tools/monthly.tools';
 import { Context } from '@temporalio/activity';
 (Context as any).current = () => ({ heartbeat: () => {} });
 
@@ -157,8 +159,9 @@ test('aggregateDailyContext budget snapshot uses current-month rows and computes
     month: 5,
     categories: [{ category: 'Food', budgetAmount: 500, spentAmount: 300, transactionCount: 4 }],
     totalBudget: 1500,
-    totalSpent: 900,
+    totalSpent: 0, // stale on purpose: nothing updates the stored total
   });
+  await Transaction.create({ userId, emailId: 'spent', transactionDate: dayUTC('2026-05-03'), merchant: 'A', amount: 900, currency: 'USD', category: 'Food', transactionType: 'debit', processedAt: new Date() });
 
   const { aggregateDailyContext } = createAnalysisActivities(buildContainer());
   const ctx = await aggregateDailyContext({ userId, analysisDate: '2026-05-15' });
@@ -168,6 +171,22 @@ test('aggregateDailyContext budget snapshot uses current-month rows and computes
   assert.equal(ctx.budgetSnapshot!.totalSpent, 900);
   assert.equal(ctx.budgetSnapshot!.percentUsed, 60);
   assert.equal(ctx.budgetSnapshot!.daysRemainingInPeriod, 16, '31 - 15 = 16 days remaining');
+});
+
+test('analysis uses a carried-forward budget and live spending, in the context and the tools', async () => {
+  const userId = await seedTenant();
+  await Budget.create({ userId, year: 2026, month: 4, categories: [], totalBudget: 1500 });
+  await Transaction.create({ userId, emailId: 'spent', transactionDate: dayUTC('2026-05-03'), merchant: 'A', amount: 900, currency: 'USD', category: 'Food', transactionType: 'debit', processedAt: new Date() });
+  const expected = { totalBudget: 1500, totalSpent: 900, percentUsed: 60 };
+
+  const { aggregateDailyContext } = createAnalysisActivities(buildContainer());
+  const ctx = await aggregateDailyContext({ userId, analysisDate: '2026-05-15' });
+  assert.deepEqual(ctx.budgetSnapshot, { ...expected, daysRemainingInPeriod: 16 });
+
+  for (const tools of [createDailyAnalysisTools(), createMonthlyAnalysisTools()]) {
+    const tool = tools.find((t) => t.definition.name === 'getBudgetSnapshot')!;
+    assert.deepEqual(await tool.execute({ year: 2026, month: 5 }, { userId } as any), expected);
+  }
 });
 
 test('aggregateDailyContext returns null budgetSnapshot when no budget configured', async () => {

@@ -36,6 +36,8 @@ export class MongoDBTransactionRepository implements TransactionRepositoryInterf
       subcategory: transaction.subcategory,
       transactionType: transaction.transactionType,
       isFixedExpense: ext.isFixedExpense ?? false,
+      creditCardId: ext.creditCardId,
+      cardRole: ext.cardRole,
       accountNumber: transaction.accountNumber,
       bankName: transaction.bankName || '',
       extractedData: transaction.rawData || {},

@@ -1,0 +1,310 @@
+import { Router } from 'express';
+import { CreditCardController } from '../controllers/credit-card.controller';
+
+const router = Router();
+const controller = new CreditCardController();
+
+/**
+ * @openapi
+ * components:
+ *   schemas:
+ *     CardFee:
+ *       type: object
+ *       nullable: true
+ *       description: "`rate` is a percent a year on the days it applies; `fixed` is an amount per cycle. Null or absent means no fee."
+ *       properties:
+ *         type:  { type: string, enum: [rate, fixed] }
+ *         value: { type: number, example: 60 }
+ *     CreditCardInput:
+ *       type: object
+ *       additionalProperties: false
+ *       description: >
+ *         Never send a full card number, verification code or PIN: unknown fields
+ *         and long digit runs reject the request. Amounts are in the wallet's currency.
+ *       required: [name, network, lastFour, creditLimit, annualInterestRate, statementDay, paymentDueDay, statement]
+ *       properties:
+ *         name:               { type: string, maxLength: 60, example: Everyday card }
+ *         network:            { type: string, enum: [visa, mastercard, amex, discover, diners, jcb, unionpay, other] }
+ *         lastFour:           { type: string, example: '4242' }
+ *         issuer:             { type: string, nullable: true, maxLength: 60 }
+ *         cardholderName:     { type: string, nullable: true, maxLength: 60 }
+ *         expiry:             { type: string, nullable: true, example: '2029-08' }
+ *         color:              { type: string, nullable: true, example: '#6B46C1' }
+ *         creditLimit:        { type: number, example: 100000 }
+ *         annualInterestRate: { type: number, example: 60, description: Percent a year. }
+ *         statementDay:       { type: integer, minimum: 1, maximum: 31, description: "The month's last day is used when the day does not exist." }
+ *         paymentDueDay:      { type: integer, minimum: 1, maximum: 31 }
+ *         minimumPaymentShare: { type: number, example: 0.0833, description: "Share of the current principal in the minimum payment. Defaults to 1/12." }
+ *         lateFee:            { $ref: '#/components/schemas/CardFee' }
+ *         overLimitFee:       { $ref: '#/components/schemas/CardFee' }
+ *         statement:
+ *           type: object
+ *           description: The latest statement from the bank. Sending a newer one replaces the starting point.
+ *           required: [closingDate, principal, interestAndFees]
+ *           properties:
+ *             closingDate:      { type: string, format: date, description: Must fall on the statement day and not be in the future. }
+ *             principal:        { type: number, example: 50000, description: "Balance without interest and fees." }
+ *             interestAndFees:  { type: number, example: 3000 }
+ *             overduePrincipal: { type: number, default: 0, description: Principal left unpaid from earlier minimum payments. }
+ *         loans:
+ *           type: array
+ *           maxItems: 20
+ *           description: >
+ *             Loans and instalment plans. When a newer statement is sent without
+ *             `loans`, `paymentsBilled` advances by itself and finished plans are
+ *             removed. If the plan came from a purchase recorded as a transaction,
+ *             remove that transaction's card link so the debt is not counted twice.
+ *           items:
+ *             type: object
+ *             required: [amount, annualRate, payments, paymentsBilled]
+ *             properties:
+ *               name:           { type: string }
+ *               amount:         { type: number, example: 12000 }
+ *               annualRate:     { type: number, example: 0 }
+ *               payments:       { type: integer, maximum: 360, example: 12 }
+ *               paymentsBilled: { type: integer, example: 3, description: Instalments billed up to the entered statement. }
+ *     CardCharges:
+ *       type: object
+ *       properties:
+ *         interest:     { type: number }
+ *         lateFee:      { type: number }
+ *         overLimitFee: { type: number }
+ *         loanInterest: { type: number }
+ *         total:        { type: number }
+ *     CreditCard:
+ *       allOf:
+ *         - $ref: '#/components/schemas/CreditCardInput'
+ *         - type: object
+ *           properties:
+ *             id: { type: string }
+ *             status:
+ *               type: object
+ *               description: What the card owes today, computed from the entered statement, the terms and the linked transactions.
+ *               properties:
+ *                 statement:
+ *                   type: object
+ *                   description: The statement in force. A statement is in force from the day after it closes.
+ *                   properties:
+ *                     closingDate:      { type: string, format: date }
+ *                     dueDate:          { type: string, format: date }
+ *                     nextClosingDate:  { type: string, format: date }
+ *                     isEstimated:      { type: boolean, description: True when it was rolled forward instead of entered. }
+ *                     principal:        { type: number }
+ *                     interestAndFees:  { type: number }
+ *                     overduePrincipal: { type: number }
+ *                     fullAmount:       { type: number, description: Paying this by the due date avoids interest. }
+ *                     minimumPayment:   { type: number }
+ *                     paid:             { type: number, description: Payments and refunds since the statement closed. }
+ *                     remaining:
+ *                       type: object
+ *                       properties:
+ *                         total:           { type: number }
+ *                         interestAndFees: { type: number }
+ *                         principal:       { type: number }
+ *                     remainingMinimum: { type: number }
+ *                     isOverdue:        { type: boolean, description: "A minimum payment, this statement's or an earlier one's, was missed and is still owed." }
+ *                 balance:
+ *                   type: object
+ *                   description: Everything owed today, later purchases included. Negative means a credit.
+ *                   properties:
+ *                     total:           { type: number }
+ *                     interestAndFees: { type: number }
+ *                     principal:       { type: number }
+ *                 availableCredit: { type: number }
+ *                 overLimit:
+ *                   type: object
+ *                   properties:
+ *                     excess:         { type: number }
+ *                     paymentToLimit: { type: number, description: Payment that brings the card back to its limit. }
+ *                     daysOver:       { type: integer }
+ *                     feeToDate:      { type: number }
+ *                 expectedCharges:
+ *                   allOf:
+ *                     - $ref: '#/components/schemas/CardCharges'
+ *                   description: What the next statement will charge if nothing more is paid.
+ *                 loans:
+ *                   type: array
+ *                   description: Same order as the card's loans.
+ *                   items:
+ *                     type: object
+ *                     properties:
+ *                       paymentsBilled: { type: integer }
+ *                       outstanding:    { type: number }
+ *                       nextInstalment:
+ *                         type: object
+ *                         nullable: true
+ *                         properties:
+ *                           principal: { type: number }
+ *                           interest:  { type: number }
+ */
+
+/**
+ * @openapi
+ * /credit-cards:
+ *   get:
+ *     summary: List the wallet's credit cards with what each one owes today
+ *     tags: [Credit cards]
+ *     responses:
+ *       200:
+ *         description: Up to 50 cards, oldest first.
+ *         content:
+ *           application/json:
+ *             schema:
+ *               type: object
+ *               properties:
+ *                 creditCards:
+ *                   type: array
+ *                   items: { $ref: '#/components/schemas/CreditCard' }
+ *       500:
+ *         $ref: '#/components/responses/ServerError'
+ */
+router.get('/', controller.listCards.bind(controller));
+
+/**
+ * @openapi
+ * /credit-cards:
+ *   post:
+ *     summary: Register a credit card
+ *     description: >
+ *       Transactions already stored with the same last four digits are linked to
+ *       the card, unless another card shares those digits. Read-only wallet
+ *       members get 403.
+ *     tags: [Credit cards]
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema: { $ref: '#/components/schemas/CreditCardInput' }
+ *     responses:
+ *       201:
+ *         description: The card.
+ *         content:
+ *           application/json:
+ *             schema:
+ *               type: object
+ *               properties:
+ *                 creditCard: { $ref: '#/components/schemas/CreditCard' }
+ *       400:
+ *         $ref: '#/components/responses/BadRequestError'
+ *       500:
+ *         $ref: '#/components/responses/ServerError'
+ */
+router.post('/', controller.createCard.bind(controller));
+
+/**
+ * @openapi
+ * /credit-cards/{id}:
+ *   get:
+ *     summary: Get a credit card with what it owes today
+ *     tags: [Credit cards]
+ *     parameters:
+ *       - { in: path, name: id, required: true, schema: { type: string } }
+ *     responses:
+ *       200:
+ *         description: The card.
+ *         content:
+ *           application/json:
+ *             schema:
+ *               type: object
+ *               properties:
+ *                 creditCard: { $ref: '#/components/schemas/CreditCard' }
+ *       404:
+ *         $ref: '#/components/responses/NotFoundError'
+ *       500:
+ *         $ref: '#/components/responses/ServerError'
+ */
+router.get('/:id', controller.getCard.bind(controller));
+
+/**
+ * @openapi
+ * /credit-cards/{id}:
+ *   patch:
+ *     summary: Update a credit card or enter a newer statement
+ *     description: >
+ *       Send only the fields to change; `statement` and `loans` are replaced
+ *       whole. Optional fields are cleared with null. Changing `statementDay`
+ *       also needs a `statement` that closed on the new day.
+ *     tags: [Credit cards]
+ *     parameters:
+ *       - { in: path, name: id, required: true, schema: { type: string } }
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema: { $ref: '#/components/schemas/CreditCardInput' }
+ *     responses:
+ *       200:
+ *         description: The updated card.
+ *         content:
+ *           application/json:
+ *             schema:
+ *               type: object
+ *               properties:
+ *                 creditCard: { $ref: '#/components/schemas/CreditCard' }
+ *       400:
+ *         $ref: '#/components/responses/BadRequestError'
+ *       404:
+ *         $ref: '#/components/responses/NotFoundError'
+ *       500:
+ *         $ref: '#/components/responses/ServerError'
+ */
+router.patch('/:id', controller.updateCard.bind(controller));
+
+/**
+ * @openapi
+ * /credit-cards/{id}:
+ *   delete:
+ *     summary: Delete a credit card
+ *     description: Its transactions are kept without the link. Card payments stay out of income and expenses.
+ *     tags: [Credit cards]
+ *     parameters:
+ *       - { in: path, name: id, required: true, schema: { type: string } }
+ *     responses:
+ *       200:
+ *         description: Deleted.
+ *       404:
+ *         $ref: '#/components/responses/NotFoundError'
+ *       500:
+ *         $ref: '#/components/responses/ServerError'
+ */
+router.delete('/:id', controller.deleteCard.bind(controller));
+
+/**
+ * @openapi
+ * /credit-cards/{id}/payment-preview:
+ *   get:
+ *     summary: Preview what a payment made today would do
+ *     description: Read-only. Interest and fees are paid before principal.
+ *     tags: [Credit cards]
+ *     parameters:
+ *       - { in: path, name: id, required: true, schema: { type: string } }
+ *       - { in: query, name: amount, required: true, schema: { type: number, example: 12000 } }
+ *     responses:
+ *       200:
+ *         description: The split of the payment.
+ *         content:
+ *           application/json:
+ *             schema:
+ *               type: object
+ *               properties:
+ *                 preview:
+ *                   type: object
+ *                   properties:
+ *                     amount:             { type: number, example: 12000 }
+ *                     toInterestAndFees:  { type: number, example: 9946.25 }
+ *                     toPrincipal:        { type: number, example: 2053.75 }
+ *                     excess:             { type: number, description: Money beyond the whole debt. }
+ *                     remainingStatement: { type: number }
+ *                     remainingBalance:   { type: number }
+ *                     coversMinimum:      { type: boolean, description: Counts what was already paid. }
+ *                     expectedCharges:    { $ref: '#/components/schemas/CardCharges' }
+ *       400:
+ *         $ref: '#/components/responses/BadRequestError'
+ *       404:
+ *         $ref: '#/components/responses/NotFoundError'
+ *       500:
+ *         $ref: '#/components/responses/ServerError'
+ */
+router.get('/:id/payment-preview', controller.previewPayment.bind(controller));
+
+export default router;

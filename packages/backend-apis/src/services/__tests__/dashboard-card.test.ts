@@ -79,7 +79,7 @@ test('fixed summary is the deduped rolling total (Rent counted once + Gym)', asy
 test('spending pace reconciles with balance + fixed', async () => {
   const balance = await service.getBalance(USER, { startDate: periodStart, endDate: periodEnd });
   const fixed = await service.getFixedExpensesSummary(USER);
-  const pace = await service.getSpendingPace(USER, { startDate: periodStart, endDate: periodEnd }, BUDGET);
+  const pace = await service.getSpendingPace(USER, BUDGET);
 
   // variableBudget = budget − rolling fixed total.
   assert.equal(pace.variableBudget, BUDGET - fixed.total); // 3000 - 1250 = 1750
@@ -104,6 +104,17 @@ test('spending pace reconciles with balance + fixed', async () => {
   // variancePct is the signed % vs the expected daily average.
   assert.equal(pace.expectedDailyAverage, round2(rawExpected));
   assert.equal(pace.variancePct, Math.round(((rawDaily - rawExpected) / rawExpected) * 100));
+});
+
+test('pace measures the current month only, however much was spent before it', async () => {
+  const other = 'user-pace';
+  const row = (amount: number, transactionDate: Date) =>
+    Transaction.create({ userId: other, emailId: `seed-${randomUUID()}`, currency: 'USD', merchant: 'M', category: 'shopping', transactionType: 'debit', amount, transactionDate });
+  await row(100, curMonth(1));
+  await row(900, prevMonth(15));
+
+  const pace = await service.getSpendingPace(other, BUDGET);
+  assert.equal(pace.dailyAverage, round2(100 / pace.daysElapsed));
 });
 
 function round2(n: number): number {
