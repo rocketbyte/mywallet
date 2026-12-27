@@ -1,19 +1,13 @@
 import { z } from 'zod';
 import { CARD_NETWORKS } from '../../../temporal-workflows/src/models/credit-card.model';
 import { round2 } from '../../../temporal-workflows/src/shared/money';
+import { MAX_AMOUNT, calendarDay } from '../http/schemas';
 import type { CardStatus } from '../services/credit-card.calculator';
-
-const MAX_AMOUNT = 1e10;
 
 const text = z.string().trim().min(1).max(60);
 const money = z.number().min(0).max(MAX_AMOUNT).transform(round2);
 const percent = z.number().min(0).max(1000);
 const dayOfMonth = z.number().int().min(1).max(31);
-
-const calendarDay = z.string().refine((value) => {
-  const date = new Date(`${value}T00:00:00Z`);
-  return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === value;
-}, 'must be a date formatted YYYY-MM-DD');
 
 const fee = z.discriminatedUnion('type', [
   z.object({ type: z.literal('rate'), value: percent }).strict(),
@@ -51,7 +45,7 @@ const loan = z
  * Strict on purpose: an unknown field, such as a verification code or a PIN
  * under any name, rejects the request instead of being dropped silently.
  */
-export const CreateCreditCardSchema = z
+const cardFields = z
   .object({
     name: text,
     network: z.enum(CARD_NETWORKS),
@@ -72,17 +66,25 @@ export const CreateCreditCardSchema = z
     annualInterestRate: percent,
     statementDay: dayOfMonth,
     paymentDueDay: dayOfMonth,
-    minimumPaymentShare: z.number().gt(0).max(1).default(1 / 12),
+    minimumPaymentShare: z.number().gt(0).max(1),
     lateFee: fee.nullable().optional(),
     overLimitFee: fee.nullable().optional(),
     statement,
-    loans: z.array(loan).max(20).default([]),
+    loans: z.array(loan).max(20),
   })
   .strict();
 
-export const UpdateCreditCardSchema = CreateCreditCardSchema.partial();
+export const CreateCreditCardSchema = cardFields.extend({
+  minimumPaymentShare: cardFields.shape.minimumPaymentShare.default(1 / 12),
+  loans: cardFields.shape.loans.default([]),
+});
 
-export const PaymentAmountSchema = z.coerce.number().min(0.01).max(MAX_AMOUNT).transform(round2);
+/** Built without the defaults: a field left out of an update must not reset the stored one. */
+export const UpdateCreditCardSchema = cardFields.partial();
+
+export const PaymentPreviewQuery = z.object({
+  amount: z.coerce.number({ message: 'must be a number greater than 0' }).min(0.01).max(MAX_AMOUNT).transform(round2),
+});
 
 export type CreateCreditCardInput = z.output<typeof CreateCreditCardSchema>;
 export type UpdateCreditCardInput = z.output<typeof UpdateCreditCardSchema>;

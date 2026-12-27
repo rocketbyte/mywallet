@@ -12,7 +12,7 @@ MyWallet is the backend financial-intelligence platform behind the **Mintly** pr
   - `temporal-workflows` — workflow + activity definitions, domain models, repository implementations
   - `temporal-worker` — Temporal worker process registering the workflows/activities
 - **Workflow orchestration:** Temporal
-- **Persistence:** MongoDB (Mongoose). Prisma + Postgres schema exists for an optional Supabase backend, toggled by `DB_PROVIDER`.
+- **Persistence:** MongoDB (Mongoose).
 - **Auth:** Firebase Authentication (verified server-side via `firebase-admin`)
 - **Email integration:** Gmail OAuth 2.0 + Gmail History API + Google Pub/Sub push subscription
 - **AI gateway:** LiteLLM (`litellm-config.yaml`), with OpenAI / Ollama backends; prompts and model parameters live in the `pipeline_steps` Mongo collection
@@ -46,7 +46,7 @@ These are encoded in code and tooling. Every change MUST respect them.
 
 ## Domain Model (canonical)
 
-Persisted in MongoDB (Mongoose) — the Prisma schema in `packages/temporal-workflows/prisma/schema.prisma` mirrors these shapes.
+Persisted in MongoDB (Mongoose) — the schemas are in `packages/temporal-workflows/src/models`.
 
 - `User` — IDP identity (Firebase uid → internal user). Owns a primary `Tenant`.
 - `Tenant` — multi-user workspace. Holds configuration, currency, timezone.

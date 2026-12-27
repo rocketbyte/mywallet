@@ -15,12 +15,13 @@
   },
   "dependencies": {
     "@mywallet/temporal-workflows": "*",
-    "@temporalio/worker": "^1.17.2",
+    "@temporalio/client": "^1.28.0",
+    "@temporalio/worker": "^1.28.0",
     "dotenv": "^16.3.1",
     "google-auth-library": "^9.4.1",
     "googleapis": "^128.0.0",
-    "mongoose": "^8.0.3",
-    "openai": "^4.20.1",
+    "mongoose": "^9.13.6",
+    "openai": "^6.0.0",
     "reflect-metadata": "^0.2.2",
     "tsyringe": "^4.10.0",
     "winston": "^3.11.0"

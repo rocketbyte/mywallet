@@ -20,20 +20,14 @@
  *  6. On detecting a permanently revoked refresh token (invalid_grant), marks the
  *     account inactive in MongoDB so the user can be re-prompted to authorize,
  *     then exits the workflow gracefully.
- *
- * External interaction points:
- *  - `incomingWebhook`  signal: sent by the webhook controller on every Pub/Sub push.
- *  - `stopSync`         signal: sent by the unlink endpoint.
- *  - `forceTokenRefresh` signal: sent by admins or a re-auth flow to bypass the timer.
  */
 import {
   proxyActivities,
   log,
-  sleep,
-  defineSignal,
   setHandler,
   condition,
   continueAsNew,
+  ContinueAsNew,
   workflowInfo,
   patched
 } from '@temporalio/workflow';
@@ -44,16 +38,22 @@ import {
   GmailSubscriptionResult,
   IncomingWebhookSignal,
   ForceTokenRefreshSignal,
-  FetchGmailChangesOutput
+  FetchGmailChangesOutput,
+  SaveGmailAccountOutput
 } from '../shared/types';
 import {
   GMAIL_SYNC_TIMEOUTS,
   GMAIL_SYNC_RETRY_POLICIES,
   GMAIL_WATCH_CONFIG,
-  GMAIL_SIGNALS,
   TOKEN_REFRESH_CONFIG,
   WORKFLOW_IDS
 } from '../shared/constants';
+import {
+  forceTokenRefreshSignal,
+  incomingWebhookSignal,
+  stopSyncSignal
+} from './gmail-subscription.signals';
+import { isRevocationError } from '../shared/token-revocation';
 
 // ---------------------------------------------------------------------------
 // Activity proxies
@@ -79,33 +79,6 @@ const workflowStarterActivities = proxyActivities<WorkflowStarterActivities>({
 });
 
 // ---------------------------------------------------------------------------
-// Signal definitions
-// ---------------------------------------------------------------------------
-
-/**
- * Sent by the Pub/Sub webhook controller whenever a new Gmail notification
- * arrives. The signal is queued internally and processed in batch.
- */
-export const incomingWebhookSignal = defineSignal<[IncomingWebhookSignal]>(
-  GMAIL_SIGNALS.INCOMING_WEBHOOK
-);
-
-/**
- * Sent by the unlink endpoint. Causes the workflow to stop watching,
- * deactivate the account and exit cleanly.
- */
-export const stopSyncSignal = defineSignal(GMAIL_SIGNALS.STOP_SYNC);
-
-/**
- * Sent externally (Temporal UI, admin API, or re-auth flow) to force an
- * immediate token refresh, bypassing the proactive timer.
- * Use this after a user re-authorizes to immediately replace a revoked token.
- */
-export const forceTokenRefreshSignal = defineSignal<[ForceTokenRefreshSignal]>(
-  GMAIL_SIGNALS.FORCE_TOKEN_REFRESH
-);
-
-// ---------------------------------------------------------------------------
 // Workflow
 // ---------------------------------------------------------------------------
 
@@ -114,8 +87,7 @@ export async function gmailSubscriptionWorkflow(
 ): Promise<GmailSubscriptionResult> {
 
   log.info('Gmail Subscription Workflow started', {
-    userId: input.userId,
-    email: input.email
+    userId: input.userId
   });
 
   // -------------------------------------------------------------------------
@@ -130,13 +102,13 @@ export async function gmailSubscriptionWorkflow(
   /** Expiry timestamp of the current access token (tracked in workflow state). */
   let tokenExpiresAt: Date | null = null;
 
-  /** Last history ID processed \u2014 used as the baseline for the Gmail History API. */
+  /** Last history ID processed — used as the baseline for the Gmail History API. */
   let currentHistoryId: string | null = null;
 
-  /** Epoch when this workflow execution started \u2014 used for continueAsNew scheduling. */
+  /** Epoch when this workflow execution started — used for continueAsNew scheduling. */
   const workflowStartTime = Date.now();
 
-  /** Epoch of the last successful renewGmailWatch \u2014 used to gate the renewal so it
+  /** Epoch of the last successful renewGmailWatch — used to gate the renewal so it
    *  doesn't run on every loop wake-up (which would inflate history rapidly). */
   let lastWatchRenewedAt = 0;
 
@@ -152,14 +124,13 @@ export async function gmailSubscriptionWorkflow(
 
   setHandler(incomingWebhookSignal, (signal: IncomingWebhookSignal) => {
     log.info('Received incomingWebhook signal', {
-      emailAddress: signal.emailAddress,
       historyId: signal.historyId
     });
     webhookQueue.push(signal);
   });
 
   setHandler(stopSyncSignal, () => {
-    log.info('Received stopSync signal \u2014 shutting down workflow gracefully');
+    log.info('Received stopSync signal — shutting down workflow gracefully');
     isActive = false;
   });
 
@@ -169,7 +140,7 @@ export async function gmailSubscriptionWorkflow(
   });
 
   // -------------------------------------------------------------------------
-  // Pure helper \u2014 usable inside workflow code (no activity calls, no I/O)
+  // Pure helper — usable inside workflow code (no activity calls, no I/O)
   // -------------------------------------------------------------------------
 
   /**
@@ -178,35 +149,10 @@ export async function gmailSubscriptionWorkflow(
    * before the next Gmail API call.
    */
   function isTokenExpiringSoon(): boolean {
-    if (!tokenExpiresAt) return true; // No token at all \u2014 must refresh
+    if (!tokenExpiresAt) return true; // No token at all — must refresh
     const minutesRemaining = (tokenExpiresAt.getTime() - Date.now()) / 60_000;
     return minutesRemaining < TOKEN_REFRESH_CONFIG.REFRESH_BEFORE_EXPIRY_MINUTES;
   }
-
-  /**
-   * Returns true if the error message matches any known revocation indicator.
-   * When true, the refresh token has been permanently revoked by the user or
-   * by Google and no amount of retrying will recover it.
-   */
-  function isRevocationError(error: unknown): boolean {
-    // Temporal wraps activity errors — the real message may be in the cause chain.
-    // Walk the entire chain so invalid_grant is caught regardless of wrapping depth.
-    let current: unknown = error;
-    while (current) {
-      const msg = (current as Error)?.message ?? String(current);
-      if (TOKEN_REFRESH_CONFIG.REVOCATION_ERROR_TYPES.some(p =>
-        msg.toLowerCase().includes(p.toLowerCase())
-      )) {
-        return true;
-      }
-      current = (current as any)?.cause;
-    }
-    return false;
-  }
-
-  // -------------------------------------------------------------------------
-  // Proactive token refresh helper (calls an activity)
-  // -------------------------------------------------------------------------
 
   /**
    * Runs checkAndRefreshToken and updates workflow state.
@@ -233,7 +179,7 @@ export async function gmailSubscriptionWorkflow(
       return true;
     } catch (error) {
       if (isRevocationError(error)) {
-        log.error('Refresh token has been permanently revoked \u2014 stopping workflow', { error });
+        log.error('Refresh token has been permanently revoked — stopping workflow', { error });
 
         // Persist revocation state to DB so the API surface reflects it
         await gmailSyncActivities.updateGmailAccountTokenRevoked({
@@ -244,9 +190,22 @@ export async function gmailSubscriptionWorkflow(
         isActive = false;
         return false;
       }
-      // Any other error (transient network, 5xx) \u2014 re-throw so Temporal retries
+      // Any other error (transient network, 5xx) — re-throw so Temporal retries
       throw error;
     }
+  }
+
+  /** Registers the mailbox watch, or extends it. */
+  async function renewWatch(): Promise<void> {
+    const watch = await gmailSyncActivities.renewGmailWatch({
+      userId: input.userId,
+      accessToken: currentAccessToken!,
+      topicName: input.pubSubTopicName
+    });
+    // A position already reached stays: changes after it may not have been read yet.
+    currentHistoryId ??= watch.historyId;
+    lastWatchRenewedAt = Date.now();
+    log.info('Gmail watch active', { historyId: currentHistoryId, expiration: watch.expiration });
   }
 
   // -------------------------------------------------------------------------
@@ -255,20 +214,22 @@ export async function gmailSubscriptionWorkflow(
 
   try {
 
-    // Step 1: Persist Gmail account to MongoDB (upsert \u2014 safe to replay)
-    await gmailSyncActivities.saveGmailAccount({
+    // Step 1: Persist Gmail account to MongoDB (upsert — safe to replay)
+    const saved = await gmailSyncActivities.saveGmailAccount({
       userId: input.userId,
       email: input.email,
       refreshToken: input.refreshToken,
       workflowId: input.workflowId,
       pubSubTopicName: input.pubSubTopicName
     });
+    // Undefined in runs recorded before the activity returned it.
+    currentHistoryId = (saved as SaveGmailAccountOutput | undefined)?.historyId ?? null;
 
     // Step 2: Initial token acquisition
     log.info('Performing initial token refresh');
     const tokenOk = await refreshTokenIfNeeded(/* forceRefresh */ true);
     if (!tokenOk) {
-      // Refresh token was revoked before we even started \u2014 exit immediately
+      // Refresh token was revoked before we even started — exit immediately
       return {
         userId: input.userId,
         workflowId: input.workflowId,
@@ -278,22 +239,10 @@ export async function gmailSubscriptionWorkflow(
     }
 
     // Step 3: Register Gmail watch subscription with Pub/Sub
-    log.info('Setting up Gmail watch subscription');
-    const watchResult = await gmailSyncActivities.renewGmailWatch({
-      userId: input.userId,
-      accessToken: currentAccessToken!,
-      topicName: input.pubSubTopicName
-    });
-    currentHistoryId = watchResult.historyId;
-    lastWatchRenewedAt = Date.now();
-
-    log.info('Gmail watch active', {
-      historyId: currentHistoryId,
-      expiration: watchResult.expiration
-    });
+    await renewWatch();
 
     // -----------------------------------------------------------------------
-    // Main loop \u2014 runs until stopSync signal or token revocation
+    // Main loop — runs until stopSync signal or token revocation
     // -----------------------------------------------------------------------
     while (isActive) {
 
@@ -329,7 +278,7 @@ export async function gmailSubscriptionWorkflow(
         });
 
         const tokenOk = await refreshTokenIfNeeded(forced);
-        if (!tokenOk) break; // Revocation detected \u2014 exit loop
+        if (!tokenOk) break; // Revocation detected — exit loop
       }
 
       // Skip processing if we've been told to stop
@@ -371,7 +320,7 @@ export async function gmailSubscriptionWorkflow(
           });
 
         } catch (error) {
-          log.error('Failed to process webhook \u2014 recording error and continuing', { error });
+          log.error('Failed to process webhook — recording error and continuing', { error });
 
           await gmailSyncActivities.updateGmailAccount({
             userId: input.userId,
@@ -394,42 +343,16 @@ export async function gmailSubscriptionWorkflow(
       // behavior, new runs use the gate. Remove the unpatched branch only
       // after all pre-patch runs have completed or been continueAsNew'd.
       // --------------------------------------------------------------------
-      if (patched('gmail-watch-renewal-buffer-gate')) {
-        const renewalBufferMs =
-          GMAIL_WATCH_CONFIG.RENEWAL_BUFFER_DAYS * 24 * 60 * 60 * 1_000;
-        const dueForRenewal = Date.now() - lastWatchRenewedAt >= renewalBufferMs;
-
-        if (isActive && dueForRenewal) {
-          log.info('Renewing Gmail watch subscription');
-
-          const renewalResult = await gmailSyncActivities.renewGmailWatch({
-            userId: input.userId,
-            accessToken: currentAccessToken!,
-            topicName: input.pubSubTopicName
-          });
-          currentHistoryId = renewalResult.historyId;
-          lastWatchRenewedAt = Date.now();
-
-          log.info('Gmail watch renewed', { newExpiration: renewalResult.expiration });
-        }
-      } else if (isActive) {
-        log.info('Renewing Gmail watch subscription (legacy: every-loop)');
-
-        const renewalResult = await gmailSyncActivities.renewGmailWatch({
-          userId: input.userId,
-          accessToken: currentAccessToken!,
-          topicName: input.pubSubTopicName
-        });
-        currentHistoryId = renewalResult.historyId;
-        lastWatchRenewedAt = Date.now();
-
-        log.info('Gmail watch renewed', { newExpiration: renewalResult.expiration });
-      }
+      const renewalBufferMs = GMAIL_WATCH_CONFIG.RENEWAL_BUFFER_DAYS * 24 * 60 * 60 * 1_000;
+      const dueForRenewal =
+        !patched('gmail-watch-renewal-buffer-gate') ||
+        Date.now() - lastWatchRenewedAt >= renewalBufferMs;
+      if (isActive && dueForRenewal) await renewWatch();
 
       // --------------------------------------------------------------------
-      // continueAsNew \u2014 reset event history when either trigger fires:
+      // continueAsNew — reset event history when either trigger fires:
       //  - elapsed days exceeded (time-based safety net)
-      //  - history length exceeded (volume-based \u2014 protects against bursty
+      //  - history length exceeded (volume-based — protects against bursty
       //    inboxes outrunning the day threshold and stalling workflow tasks)
       // --------------------------------------------------------------------
       const elapsedDays = (Date.now() - workflowStartTime) / (1_000 * 60 * 60 * 24);
@@ -461,6 +384,9 @@ export async function gmailSubscriptionWorkflow(
     };
 
   } catch (error) {
+    // Not a failure: this is how a run hands over to the next one.
+    if (error instanceof ContinueAsNew) throw error;
+
     log.error('Gmail Subscription Workflow failed with unhandled error', { error });
 
     await gmailSyncActivities.updateGmailAccount({

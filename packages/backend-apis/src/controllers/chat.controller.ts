@@ -1,11 +1,12 @@
-import { Request, Response } from 'express';
+import type { Request, Response } from 'express';
+import type { z } from 'zod';
 import { getDataOwnerId } from '../auth';
+import { logIfInternal, toApiError } from '../middleware/error-handler';
 import { ChatService } from '../services/chat/chat.service';
-import { logger } from '../utils/logger';
 import {
-  ChatRequestSchema,
   SSE_HEARTBEAT_MS,
   SSE_RETRY_MS,
+  type ChatRequestSchema,
   type ChatStreamEvent,
 } from '../types/chat.types';
 
@@ -15,20 +16,13 @@ import {
  * the streaming UI (typing indicator, live deltas, tool callouts).
  */
 export class ChatController {
-  private readonly service = new ChatService();
+  constructor(private readonly service = new ChatService()) {}
 
-  async stream(req: Request, res: Response): Promise<void> {
+  async stream(req: Request, res: Response, { body }: { body: z.output<typeof ChatRequestSchema> }) {
     const userId = getDataOwnerId(req);
-
-    const parsed = ChatRequestSchema.safeParse(req.body);
-    if (!parsed.success) {
-      res.status(400).json({
-        error: 'bad_request',
-        message: parsed.error.issues.map((i) => `${i.path.join('.') || 'body'}: ${i.message}`).join('; '),
-      });
-      return;
-    }
-    const { message, history = [] } = parsed.data;
+    const { message, history } = body;
+    // While the status can still be sent.
+    await this.service.assertWithinDailyLimit(userId);
 
     res.status(200);
     res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
@@ -53,9 +47,9 @@ export class ChatController {
     // burning tokens when the user navigates away.
     const controller = new AbortController();
     let clientGone = false;
-    req.on('close', () => {
-      clientGone = true;
-      controller.abort();
+    res.on('close', () => {
+      clientGone = !res.writableFinished;
+      if (clientGone) controller.abort();
     });
 
     try {
@@ -64,9 +58,13 @@ export class ChatController {
         send(event);
         if (event.type === 'done' || event.type === 'error') break;
       }
-    } catch (err) {
-      logger.error('Chat stream failed', { err });
-      if (!clientGone) send({ type: 'error', message: (err as Error).message });
+    } catch (error) {
+      if (!clientGone) {
+        // The status is already sent, so the failure goes in the stream, as safe as any other.
+        logIfInternal(error, req.requestId);
+        const { code, message } = toApiError(error);
+        send({ type: 'error', error: code, message, requestId: req.requestId });
+      }
     } finally {
       clearInterval(heartbeat);
       if (!clientGone) res.end();

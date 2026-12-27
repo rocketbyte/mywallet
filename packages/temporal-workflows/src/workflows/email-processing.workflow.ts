@@ -35,8 +35,7 @@ export async function emailProcessingWorkflow(
   log.info('Starting email processing workflow', {
     userId: input.userId,
     workflowId: input.workflowId,
-    searchQuery: input.searchQuery,
-    emailIds: input.emailIds
+    emailCount: input.emailIds?.length
   });
 
   const result: EmailProcessingResult = {
@@ -95,13 +94,10 @@ export async function emailProcessingWorkflow(
       //   id = MongoDB _id, emailId = Gmail message ID
       // In the search path, emails come from fetchEmails which returns:
       //   id = Gmail message ID (no emailId field)
-      const gmailMessageId: string = (email as any).emailId ?? email.id;
+      const gmailMessageId: string = 'emailId' in email ? email.emailId : email.id;
 
       try {
-        log.info(`Processing email: ${gmailMessageId}`, {
-          subject: email.subject,
-          from: email.from
-        });
+        log.info(`Processing email: ${gmailMessageId}`);
 
         // Save raw email only in the search path — in the sync path the email
         // was already persisted by fetchGmailChanges with all required fields.
@@ -125,8 +121,7 @@ export async function emailProcessingWorkflow(
         // the sender later; it is not an error and Gmail is not marked.
         if (!senderMatchesWatchlist(email.from, watchedSenders)) {
           log.info('Skipping email — sender not in watchlist', {
-            emailId: gmailMessageId,
-            from: email.from
+            emailId: gmailMessageId
           });
           await emailActivities.updateEmailProcessing({
             userId: input.userId,
@@ -162,11 +157,7 @@ export async function emailProcessingWorkflow(
         log.info('Pipeline result', { emailId: gmailMessageId, status: pipelineResult.status });
 
         if (pipelineResult.status === 'ignored') {
-          result.errors.push({
-            emailId: gmailMessageId,
-            error: pipelineResult.reason ?? 'Not a transaction'
-          });
-          result.failedCount++;
+          result.skippedCount++;
           continue;
         }
 
@@ -180,7 +171,7 @@ export async function emailProcessingWorkflow(
         }
 
         // status === 'stored' — mark email as processed in Gmail
-        await gmailActivities.markEmailAsProcessed(gmailMessageId);
+        await gmailActivities.markEmailAsProcessed(gmailMessageId, input.userId);
 
         result.transactions.push({
           id: pipelineResult.transactionId ?? '',
@@ -194,9 +185,7 @@ export async function emailProcessingWorkflow(
 
         log.info('Successfully processed email', {
           emailId: gmailMessageId,
-          transactionId: pipelineResult.transactionId,
-          merchant: pipelineResult.merchant,
-          amount: pipelineResult.amount
+          transactionId: pipelineResult.transactionId
         });
 
         // Rate limiting: small delay between processing emails

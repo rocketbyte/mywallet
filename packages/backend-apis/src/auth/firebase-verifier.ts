@@ -1,7 +1,7 @@
 import admin from 'firebase-admin';
 import type { Request } from 'express';
 import type { AuthUser, FirebaseCredentials, AuthVerifierInterface, UserResolverInterface, UserProfile } from './types';
-import { UnauthorizedError } from './errors';
+import { UnauthorizedError } from '../http/errors';
 import { logger } from '../utils/logger';
 
 const BEARER_PREFIX = 'Bearer ';
@@ -33,7 +33,7 @@ export class FirebaseAuthVerifier implements AuthVerifierInterface {
       provider: 'firebase',
       subject: decoded.uid,
       email: decoded.email,
-      displayName: decoded.name,
+      displayName: decoded.name as string | undefined,
       emailVerified: decoded.email_verified,
     };
     return this.userResolver.resolve(profile);
@@ -42,11 +42,9 @@ export class FirebaseAuthVerifier implements AuthVerifierInterface {
   private async verifyToken(token: string): Promise<admin.auth.DecodedIdToken> {
     try {
       return await this.app.auth().verifyIdToken(token);
-    } catch (err: any) {
-      logger.warn('Token verification failed', {
-        code: err?.code,
-        message: err?.message,
-      });
+    } catch (error) {
+      const { code, message } = error as { code?: string; message?: string };
+      logger.warn('Token verification failed', { reason: code, message });
       throw new UnauthorizedError('Invalid or expired token');
     }
   }

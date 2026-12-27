@@ -15,7 +15,7 @@ export const emailProviders = new EmailProviderRegistry()
 export const gmailProvider = emailProviders.get('gmail');
 
 export { EmailProviderRegistry } from './email-provider.registry';
-export { UnsupportedProviderError } from './errors';
+export { AccountNotFoundError, UnsupportedProviderError } from './errors';
 export type {
   AuthorizationContext,
   AuthState,

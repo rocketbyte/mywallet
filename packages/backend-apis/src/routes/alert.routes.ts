@@ -1,4 +1,7 @@
 import { Router } from 'express';
+import { route } from '../http/route';
+import { IdParams } from '../http/schemas';
+import { CreateAlertSchema } from '../types/alert.types';
 import { AlertController } from '../controllers/alert.controller';
 
 const router = Router();
@@ -18,7 +21,7 @@ const controller = new AlertController();
  *       500:
  *         $ref: '#/components/responses/ServerError'
  */
-router.get('/', controller.getAlerts.bind(controller));
+route(router, 'get', '/', { access: 'user' }, controller.getAlerts.bind(controller));
 
 /**
  * @openapi
@@ -45,7 +48,13 @@ router.get('/', controller.getAlerts.bind(controller));
  *       500:
  *         $ref: '#/components/responses/ServerError'
  */
-router.post('/', controller.createAlert.bind(controller));
+route(
+  router,
+  'post',
+  '/',
+  { access: 'owner', body: CreateAlertSchema },
+  controller.createAlert.bind(controller),
+);
 
 /**
  * @openapi
@@ -67,7 +76,13 @@ router.post('/', controller.createAlert.bind(controller));
  *       500:
  *         $ref: '#/components/responses/ServerError'
  */
-router.patch('/:id/read', controller.markAlertRead.bind(controller));
+route(
+  router,
+  'patch',
+  '/:id/read',
+  { access: 'owner', params: IdParams },
+  controller.markAlertRead.bind(controller),
+);
 
 /**
  * @openapi
@@ -89,6 +104,12 @@ router.patch('/:id/read', controller.markAlertRead.bind(controller));
  *       500:
  *         $ref: '#/components/responses/ServerError'
  */
-router.delete('/:id', controller.deleteAlert.bind(controller));
+route(
+  router,
+  'delete',
+  '/:id',
+  { access: 'owner', params: IdParams },
+  controller.deleteAlert.bind(controller),
+);
 
 export default router;

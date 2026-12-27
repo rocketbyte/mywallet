@@ -1,6 +1,6 @@
 import type { Request } from 'express';
 import type { AuthUser, AuthVerifierInterface, UserResolverInterface, UserProfile } from './types';
-import { UnauthorizedError } from './errors';
+import { UnauthorizedError } from '../http/errors';
 import { logger } from '../utils/logger';
 
 const HEADER_USER_ID = 'x-user-id';

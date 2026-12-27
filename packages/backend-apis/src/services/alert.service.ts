@@ -1,7 +1,7 @@
-import { Alert } from '../../../temporal-workflows/src/models';
+import { Alert, type AlertInterface, type Stored } from '../../../temporal-workflows/src/models';
 import type { AlertDTO, CreateAlertInput } from '../types/alert.types';
 
-function toDTO(doc: any): AlertDTO {
+function toDTO(doc: Stored<AlertInterface>): AlertDTO {
   return {
     id: doc._id.toString(),
     userId: doc.userId,
@@ -14,9 +14,12 @@ function toDTO(doc: any): AlertDTO {
   };
 }
 
+/** The latest ones; nobody reads further back. */
+const MAX_LISTED = 200;
+
 export class AlertService {
   async list(userId: string): Promise<AlertDTO[]> {
-    const docs = await Alert.find({ userId }).sort({ createdAt: -1 }).lean();
+    const docs = await Alert.find({ userId }).sort({ createdAt: -1 }).limit(MAX_LISTED).lean();
     return docs.map(toDTO);
   }
 
@@ -31,7 +34,7 @@ export class AlertService {
     const transitioned = await Alert.findOneAndUpdate(
       { _id: id, userId, read: false },
       { $set: { read: true, readAt: new Date() } },
-      { new: true },
+      { returnDocument: 'after' },
     ).lean();
     if (transitioned) return toDTO(transitioned);
 

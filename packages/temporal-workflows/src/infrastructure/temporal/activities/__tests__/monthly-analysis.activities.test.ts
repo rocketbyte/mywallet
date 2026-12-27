@@ -72,15 +72,13 @@ function buildContainer(opts: { note?: string; promptVersion?: number } = {}) {
   const c = rootContainer.createChildContainer();
   c.register('AIGatewayInterface', {
     useValue: {
-      extractStructuredData: async () => ({ data: { note }, confidence: 1, tokensUsed: 0, rawResponse: {} }),
+      extractStructuredData: async () => ({ data: { note }, usage: { tokensIn: 0, tokensOut: 0, isEstimate: false } }),
       // The stub model has no tool support — the analyzer exercises the
       // single-shot fallback path in these tests.
       chatWithTools: async () => {
         throw new ToolsUnsupportedError('stub-model');
       },
-      getProviderName: () => 'stub',
       getModelName: () => 'stub-model',
-      getEndpoint: () => 'http://stub',
     },
   });
   c.register('PipelineStepRepositoryInterface', {
@@ -180,10 +178,10 @@ test('aggregateMonthlyContext builds budget snapshot and loads the prior-month n
   const ctx = await aggregateMonthlyContext({ userId, year: 2026, month: 5 });
 
   assert.ok(ctx.budgetSnapshot);
-  assert.equal(ctx.budgetSnapshot!.totalBudget, 1500);
+  assert.equal(ctx.budgetSnapshot.totalBudget, 1500);
   // totalSpent mirrors the month's real expenses (600 + 300), not the stored 0.
-  assert.equal(ctx.budgetSnapshot!.totalSpent, 900);
-  assert.equal(ctx.budgetSnapshot!.percentUsed, 60);
+  assert.equal(ctx.budgetSnapshot.totalSpent, 900);
+  assert.equal(ctx.budgetSnapshot.percentUsed, 60);
   assert.equal(ctx.priorMonthNote, 'April was tight on dining.');
 });
 
@@ -217,8 +215,8 @@ test('aggregateMonthlyContext sourceHash is stable for equal inputs and detects 
 
   const c = await aggregateMonthlyContext({ userId, year: 2026, month: 5 });
   assert.ok(c.existing, 'existing row detected');
-  assert.equal(c.existing!.status, 'ready');
-  assert.equal(c.existing!.sourceHash, a.sourceHash, 'stored hash matches → workflow would skip');
+  assert.equal(c.existing.status, 'ready');
+  assert.equal(c.existing.sourceHash, a.sourceHash, 'stored hash matches → workflow would skip');
 });
 
 test('aggregateMonthlyContext sourceHash changes when the tenant switches language', async () => {
@@ -273,14 +271,12 @@ test('analyzeMonthlyContext renders a deterministic budget verdict (under budget
     useValue: {
       extractStructuredData: async (args: any) => {
         captured = args.userPrompt;
-        return { data: { note: 'ok' }, confidence: 1, tokensUsed: 0, rawResponse: {} };
+        return { data: { note: 'ok' }, usage: { tokensIn: 0, tokensOut: 0, isEstimate: false } };
       },
       chatWithTools: async () => {
         throw new ToolsUnsupportedError('stub-model');
       },
-      getProviderName: () => 'stub',
       getModelName: () => 'stub-model',
-      getEndpoint: () => 'http://stub',
     },
   });
   c.register('PipelineStepRepositoryInterface', {
@@ -313,14 +309,33 @@ test('analyzeMonthlyContext renders a deterministic budget verdict (under budget
   assert.match(captured, /has_data=true/);
 });
 
-test('analyzeMonthlyContext rejects an empty note', async () => {
+test('an empty note is replaced by one written from the figures', async () => {
   const { analyzeMonthlyContext } = createMonthlyAnalysisActivities(buildContainer({ note: '   ' }));
   const ctx: any = {
     userId: 'u', year: 2026, month: 5, currency: 'USD', language: 'en', dailyCount: 0,
     dailySummaries: [], totals: { income: 0, expenses: 0, net: 0 }, balance: 0,
     budgetSnapshot: null, priorMonthNote: null, sourceHash: 'h', existing: null, promptVersion: 1,
   };
-  await assert.rejects(() => analyzeMonthlyContext(ctx), /empty payload/);
+  assert.match((await analyzeMonthlyContext(ctx)).note, /not enough data/);
+});
+
+test('the context compares categories and totals with the same days of the month before', async () => {
+  const userId = await seedTenant();
+  const row = (day: string, amount: number, category: string) => ({
+    userId, emailId: `em-${day}-${amount}`, transactionDate: new Date(`${day}T12:00:00.000Z`), merchant: 'A', amount,
+    currency: 'USD', category, transactionType: 'debit' as const, processedAt: new Date(),
+  });
+  await Transaction.create([
+    row('2026-04-05', 100, 'food'), row('2026-04-20', 40, 'bills'),
+    row('2026-05-04', 150, 'food'), row('2026-05-06', 300, 'housing'),
+  ]);
+  const { aggregateMonthlyContext } = createMonthlyAnalysisActivities(buildContainer({ note: 'n' }));
+  const ctx = await aggregateMonthlyContext({ userId, year: 2026, month: 5 });
+  assert.deepEqual(ctx.categories, [
+    { category: 'housing', total: 300, previousTotal: 0 },
+    { category: 'food', total: 150, previousTotal: 100 },
+  ]);
+  assert.deepEqual(ctx.previousTotals, { income: 0, expenses: 140 });
 });
 
 // ---------------------------------------------------------------------------
@@ -355,7 +370,7 @@ test('persistMonthlyAnalysis writes a failed row with reason and empty note when
 
   const row = await MonthlyAnalysis.findOne({ userId }).lean();
   assert.ok(row);
-  assert.equal(row!.status, 'failed');
-  assert.equal(row!.failureReason, 'AI gateway timed out');
-  assert.equal(row!.note, '');
+  assert.equal(row.status, 'failed');
+  assert.equal(row.failureReason, 'AI gateway timed out');
+  assert.equal(row.note, '');
 });

@@ -2,23 +2,24 @@ import { isValidObjectId } from 'mongoose';
 import { CreditCard, Transaction } from '../../../temporal-workflows/src/models';
 import type { CreditCardInterface } from '../../../temporal-workflows/src/models/credit-card.model';
 import { linkStoredTransactions } from '../../../temporal-workflows/src/shared/card-link';
+import { bankChargeKind } from '../../../temporal-workflows/src/shared/bank-charge';
+import { addDays, dayInMonth, dayOf, startOfDay } from '../../../temporal-workflows/src/shared/calendar';
 import { round2 } from '../../../temporal-workflows/src/shared/money';
-import { localDay } from '../utils/date.utils';
+import { today, walletSettings, type WalletSettings } from '../../../temporal-workflows/src/shared/wallet-settings';
+import { ValidationError } from '../http/errors';
 import type {
   CreateCreditCardInput,
   CreditCardDTO,
   UpdateCreditCardInput,
 } from '../types/credit-card.types';
 import {
-  addDays,
   cardStatus,
   costsInMonth,
-  dayInMonth,
   previewPayment,
-  type CardActivity,
-  type CardInput,
+  type CardStatus,
   type PaymentPreview,
 } from './credit-card.calculator';
+import type { CardActivity, CardInput } from './credit-card.cycle';
 
 /** Keeps the list, and the budget that reads every card, bounded. */
 const MAX_CARDS = 50;
@@ -26,12 +27,13 @@ const MAX_CARDS = 50;
 /** An older statement is not "the latest one", and rolling it forward is guesswork. */
 const MAX_STATEMENT_AGE_DAYS = 366;
 
-/** The input is well formed but does not fit the card. Maps to HTTP 400. */
-export class InvalidCreditCardError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = 'InvalidCreditCardError';
-  }
+/** The input is well formed but does not fit the card. */
+class InvalidCreditCardError extends ValidationError {}
+
+export interface CardsOverview {
+  cards: { id: string; name: string; creditLimit: number; status: CardStatus }[];
+  /** The certain costs of the month, over all cards. */
+  monthCosts: number;
 }
 
 export class CreditCardService {
@@ -46,7 +48,7 @@ export class CreditCardService {
   }
 
   async create(userId: string, input: CreateCreditCardInput): Promise<CreditCardDTO> {
-    assertRecentStatement(input.statement);
+    assertRecentStatement(input.statement, today(await walletSettings(userId)));
     assertStatementDay(input.statement, input.statementDay);
     if ((await CreditCard.countDocuments({ userId })) >= MAX_CARDS) {
       throw new InvalidCreditCardError(`A wallet can have at most ${MAX_CARDS} cards`);
@@ -65,7 +67,7 @@ export class CreditCardService {
     const existing = await this.find(userId, id);
     if (!existing) return null;
 
-    if (input.statement) assertRecentStatement(input.statement);
+    if (input.statement) assertRecentStatement(input.statement, today(await walletSettings(userId)));
     assertStatementDay(
       input.statement ?? existing.statement,
       input.statementDay ?? existing.statementDay,
@@ -82,7 +84,7 @@ export class CreditCardService {
     const card = await CreditCard.findOneAndUpdate(
       { _id: id, userId },
       { $set: updates },
-      { new: true, runValidators: true },
+      { returnDocument: 'after', runValidators: true },
     ).lean<CreditCardInterface>();
     if (!card) return null;
     if (card.lastFour !== existing.lastFour) {
@@ -103,16 +105,31 @@ export class CreditCardService {
   async previewPayment(userId: string, id: string, amount: number): Promise<PaymentPreview | null> {
     const card = await this.find(userId, id);
     if (!card) return null;
-    const [input] = await this.toCalculatorInputs(userId, [card]);
-    return previewPayment(input, amount, localDay(new Date()));
+    const wallet = await walletSettings(userId);
+    const [input] = await this.toCalculatorInputs(wallet, [card]);
+    return previewPayment(input, amount, today(wallet));
   }
 
   /** The certain card costs of a calendar month (`month` 1-12), over all the tenant's cards. */
   async getMonthCosts(userId: string, year: number, month: number): Promise<number> {
-    const cards = await CreditCard.find({ userId }).lean<CreditCardInterface[]>();
-    const today = localDay(new Date());
-    const inputs = await this.toCalculatorInputs(userId, cards);
-    return round2(inputs.reduce((sum, card) => sum + costsInMonth(card, year, month, today), 0));
+    const wallet = await walletSettings(userId);
+    return (await this.getOverview(wallet, year, month)).monthCosts;
+  }
+
+  /** Every card as it is today, with their certain costs of a month, in two queries. */
+  async getOverview(wallet: WalletSettings, year: number, month: number): Promise<CardsOverview> {
+    const cards = await CreditCard.find({ userId: wallet.userId }).lean<CreditCardInterface[]>();
+    const inputs = await this.toCalculatorInputs(wallet, cards);
+    const day = today(wallet);
+    return {
+      cards: cards.map((card, i) => ({
+        id: String(card._id),
+        name: card.name,
+        creditLimit: card.creditLimit,
+        status: cardStatus(inputs[i], day),
+      })),
+      monthCosts: round2(inputs.reduce((sum, card) => sum + costsInMonth(card, year, month, day), 0)),
+    };
   }
 
   private async find(userId: string, id: string): Promise<CreditCardInterface | null> {
@@ -121,8 +138,9 @@ export class CreditCardService {
   }
 
   private async toDTOs(userId: string, cards: CreditCardInterface[]): Promise<CreditCardDTO[]> {
-    const today = localDay(new Date());
-    const inputs = await this.toCalculatorInputs(userId, cards);
+    const wallet = await walletSettings(userId);
+    const day = today(wallet);
+    const inputs = await this.toCalculatorInputs(wallet, cards);
     return cards.map((card, i) => ({
       id: String(card._id),
       name: card.name,
@@ -141,35 +159,39 @@ export class CreditCardService {
       overLimitFee: card.overLimitFee,
       statement: card.statement,
       loans: card.loans,
-      status: cardStatus(inputs[i], today),
+      status: cardStatus(inputs[i], day),
       createdAt: card.createdAt,
       updatedAt: card.updatedAt,
     }));
   }
 
-  /** Joins each card with its linked transactions since its statement, in one query. */
+  /**
+   * Joins each card with its linked transactions, in one query. They start a cycle
+   * before the oldest statement, whose own bank charges can come that early.
+   */
   private async toCalculatorInputs(
-    userId: string,
+    { userId, currency, timezone }: WalletSettings,
     cards: CreditCardInterface[],
   ): Promise<CardInput[]> {
     if (cards.length === 0) return [];
     const oldest = cards.map((c) => c.statement.closingDate).sort()[0];
     const rows = await Transaction.find({
       userId,
+      currency,
       creditCardId: { $in: cards.map((c) => String(c._id)) },
-      transactionDate: { $gte: new Date(`${addDays(oldest, 1)}T00:00:00`) },
+      transactionDate: { $gte: startOfDay(addDays(oldest, -31), timezone) },
     })
-      .select('creditCardId cardRole transactionType amount transactionDate')
+      .select('creditCardId cardRole transactionType merchant amount transactionDate')
       .lean();
 
     const activity = new Map<string, CardActivity[]>();
     for (const row of rows) {
-      const isPurchase = row.cardRole !== 'payment' && row.transactionType === 'debit';
+      const isDebit = row.cardRole !== 'payment' && row.transactionType === 'debit';
       const list = activity.get(row.creditCardId!) ?? [];
       list.push({
-        date: localDay(new Date(row.transactionDate)),
+        date: dayOf(row.transactionDate, timezone),
         amount: Math.abs(row.amount),
-        kind: isPurchase ? 'purchase' : 'credit',
+        kind: isDebit ? (bankChargeKind(row.merchant) ?? 'purchase') : 'credit',
       });
       activity.set(row.creditCardId!, list);
     }
@@ -188,8 +210,7 @@ export class CreditCardService {
   }
 }
 
-function assertRecentStatement({ closingDate }: { closingDate: string }): void {
-  const today = localDay(new Date());
+function assertRecentStatement({ closingDate }: { closingDate: string }, today: string): void {
   if (closingDate > today) {
     throw new InvalidCreditCardError('statement.closingDate cannot be in the future');
   }

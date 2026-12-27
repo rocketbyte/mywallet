@@ -36,6 +36,8 @@ export interface AnalysisModelMeta {
   tokensOut: number;
   /** Tool calls the model made while producing this report (observability). */
   toolCalls?: AnalysisToolCall[];
+  /** Hash of the inputs; absent when the text was not written by the model. */
+  sourceHash?: string;
 }
 
 export interface TransactionAnalysisInterface extends Document {
@@ -111,13 +113,14 @@ const ModelMetaSchema = new Schema<AnalysisModelMeta>(
     tokensIn: { type: Number, default: 0 },
     tokensOut: { type: Number, default: 0 },
     toolCalls: { type: [ToolCallSchema], default: undefined },
+    sourceHash: { type: String },
   },
   { _id: false }
 );
 
 const TransactionAnalysisSchema = new Schema<TransactionAnalysisInterface>(
   {
-    userId: { type: String, required: true, index: true },
+    userId: { type: String, required: true },
     analysisDate: { type: Date, required: true },
     currency: { type: String, required: true, default: 'USD' },
     language: { type: String, enum: ['en', 'es'], default: 'en' },
@@ -134,7 +137,6 @@ const TransactionAnalysisSchema = new Schema<TransactionAnalysisInterface>(
 );
 
 TransactionAnalysisSchema.index({ userId: 1, analysisDate: 1 }, { unique: true });
-TransactionAnalysisSchema.index({ userId: 1, generatedAt: -1 });
 
 export const TransactionAnalysis = model<TransactionAnalysisInterface>(
   'TransactionAnalysis',

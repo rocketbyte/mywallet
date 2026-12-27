@@ -1,4 +1,4 @@
-import mongoose, { Schema } from 'mongoose';
+import { Schema, model } from 'mongoose';
 
 export interface PipelineStepInterface {
   stepKey: string;
@@ -81,4 +81,4 @@ const PipelineStepSchema = new Schema<PipelineStepInterface>(
 
 PipelineStepSchema.index({ order: 1, isActive: 1 });
 
-export const PipelineStep = mongoose.model('PipelineStep', PipelineStepSchema);
+export const PipelineStep = model<PipelineStepInterface>('PipelineStep', PipelineStepSchema);

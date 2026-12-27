@@ -20,7 +20,7 @@ export interface BudgetInterface extends Document {
 }
 
 const BudgetSchema = new Schema<BudgetInterface>({
-  userId: { type: String, required: true, index: true },
+  userId: { type: String, required: true },
   month: { type: Number, min: 1, max: 12 },
   year: { type: Number },
   categories: [{

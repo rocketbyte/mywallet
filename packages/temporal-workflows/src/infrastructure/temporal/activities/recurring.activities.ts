@@ -8,13 +8,18 @@
  */
 import { Types } from 'mongoose';
 import { Transaction } from '../../../models/transaction.model';
-import { recurringDedupKey, targetDateInMonth } from '../../../shared/recurring';
+import { addDays, dayInMonth, dayOf, daysRange, moveToDay, type Day } from '../../../shared/calendar';
+import { recurringDedupKey } from '../../../shared/recurring';
+import { walletSettings } from '../../../shared/wallet-settings';
+
+/** Days of the source month, both included. */
+interface SourceDays {
+  first: Day;
+  last: Day;
+}
 
 export interface ListUsersInput {
-  /** Inclusive lower bound of the source (previous) month. */
-  sourceStart: Date | string;
-  /** Exclusive upper bound of the source month. */
-  sourceEnd: Date | string;
+  sourceDays: SourceDays;
   /** Cursor: only return users with `userId` greater than this. */
   afterUserId?: string | null;
   limit: number;
@@ -28,13 +33,9 @@ export interface ListUsersResult {
 
 export interface CopyPageInput {
   userId: string;
-  sourceStart: Date | string;
-  sourceEnd: Date | string;
-  targetYear: number;
-  /** 0-based target month. */
-  targetMonth0: number;
-  /** `YYYY-MM` of the target month, used in the dedup key. */
-  targetYearMonth: string;
+  /** The day the copies are for. */
+  targetDay: Day;
+  sourceDays: SourceDays;
   /** Cursor: only copy source rows with `_id` greater than this. */
   afterId?: string | null;
   limit: number;
@@ -47,20 +48,18 @@ export interface CopyPageResult {
   nextCursor: string | null;
 }
 
-function toDate(v: Date | string): Date {
-  return v instanceof Date ? v : new Date(v);
-}
-
 export function createRecurringActivities() {
   return {
     /**
-     * One page of distinct userIds that own ≥1 recurrent transaction in the
-     * source month, ordered by userId for stable cursor pagination.
+     * One page of distinct userIds that may own a recurrent transaction in the source
+     * days, ordered by userId for stable cursor pagination. The range covers those days
+     * in every timezone; the copy then applies the tenant's own.
      */
     async listUsersWithRecurringTransactions(input: ListUsersInput): Promise<ListUsersResult> {
+      const { first, last } = input.sourceDays;
       const match: Record<string, unknown> = {
         isRecurrent: true,
-        transactionDate: { $gte: toDate(input.sourceStart), $lt: toDate(input.sourceEnd) },
+        transactionDate: daysRange(addDays(first, -1), addDays(last, 1), 'UTC'),
       };
       if (input.afterUserId) match.userId = { $gt: input.afterUserId };
 
@@ -83,10 +82,11 @@ export function createRecurringActivities() {
      * re-run inserts nothing and mutates nothing.
      */
     async copyRecurringTransactionsForUserPage(input: CopyPageInput): Promise<CopyPageResult> {
+      const { timezone } = await walletSettings(input.userId);
       const query: Record<string, unknown> = {
         userId: input.userId,
         isRecurrent: true,
-        transactionDate: { $gte: toDate(input.sourceStart), $lt: toDate(input.sourceEnd) },
+        transactionDate: daysRange(input.sourceDays.first, input.sourceDays.last, timezone),
       };
       if (input.afterId) query._id = { $gt: new Types.ObjectId(input.afterId) };
 
@@ -94,12 +94,10 @@ export function createRecurringActivities() {
       if (sources.length === 0) return { scanned: 0, copied: 0, nextCursor: null };
 
       const ops = sources.map((src) => {
-        const targetDate = targetDateInMonth(
-          new Date(src.transactionDate),
-          input.targetYear,
-          input.targetMonth0,
-        );
-        const dedupKey = recurringDedupKey(String(src._id), input.targetYearMonth);
+        const sourceDay = dayOf(src.transactionDate, timezone);
+        const targetDay = dayInMonth(input.targetDay, 0, Number(sourceDay.slice(8)));
+        const targetDate = moveToDay(src.transactionDate, targetDay, timezone);
+        const dedupKey = recurringDedupKey(String(src._id), input.targetDay.slice(0, 7));
         return {
           updateOne: {
             filter: { userId: input.userId, emailId: dedupKey },

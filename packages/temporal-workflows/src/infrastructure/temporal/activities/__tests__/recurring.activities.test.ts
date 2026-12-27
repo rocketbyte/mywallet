@@ -18,10 +18,9 @@ import { Transaction } from '../../../../models/transaction.model';
 
 const acts = createRecurringActivities();
 
-// May 2026 -> June 2026 window used by most cases.
-const SOURCE_START = new Date(2026, 4, 1); // May 1
-const SOURCE_END = new Date(2026, 5, 1); // June 1
-const TARGET = { targetYear: 2026, targetMonth0: 5, targetYearMonth: '2026-06' };
+// All of May 2026 copied into June, used by most cases.
+const MAY = { first: '2026-05-01', last: '2026-05-31' };
+const TARGET_DAY = '2026-06-15';
 
 let mongod: MongoMemoryServer;
 
@@ -75,9 +74,8 @@ async function insertTx(o: TxOverrides = {}) {
 function copyPage(userId: string, extra: Record<string, unknown> = {}) {
   return acts.copyRecurringTransactionsForUserPage({
     userId,
-    sourceStart: SOURCE_START,
-    sourceEnd: SOURCE_END,
-    ...TARGET,
+    sourceDays: MAY,
+    targetDay: TARGET_DAY,
     limit: 200,
     ...extra,
   });
@@ -92,17 +90,17 @@ test('copies a recurrent row into the target month, preserving attributes', asyn
 
   const copy = await Transaction.findOne({ userId: 'user-a', source: 'recurring' }).lean();
   assert.ok(copy, 'a recurring copy should exist');
-  assert.equal(copy!.merchant, 'Rent');
-  assert.equal(copy!.amount, 1200);
-  assert.equal(copy!.category, 'housing');
-  assert.equal(copy!.transactionType, 'debit');
-  assert.equal(copy!.note, 'lease');
-  assert.equal(copy!.isFixedExpense, true);
-  assert.equal(copy!.isRecurrent, true, 'copy stays recurrent so the series perpetuates');
-  assert.equal(copy!.emailId, `recurring:${String(src._id)}:2026-06`);
+  assert.equal(copy.merchant, 'Rent');
+  assert.equal(copy.amount, 1200);
+  assert.equal(copy.category, 'housing');
+  assert.equal(copy.transactionType, 'debit');
+  assert.equal(copy.note, 'lease');
+  assert.equal(copy.isFixedExpense, true);
+  assert.equal(copy.isRecurrent, true, 'copy stays recurrent so the series perpetuates');
+  assert.equal(copy.emailId, `recurring:${String(src._id)}:2026-06`);
   // June, same day-of-month.
-  assert.equal(new Date(copy!.transactionDate).getMonth(), 5);
-  assert.equal(new Date(copy!.transactionDate).getDate(), 15);
+  assert.equal(new Date(copy.transactionDate).getMonth(), 5);
+  assert.equal(new Date(copy.transactionDate).getDate(), 15);
 });
 
 test('is idempotent — re-running creates no duplicate', async () => {
@@ -144,11 +142,8 @@ test('clamps the day of month (Jan 31 -> Feb 28)', async () => {
 
   const res = await acts.copyRecurringTransactionsForUserPage({
     userId: 'user-a',
-    sourceStart: new Date(2026, 0, 1), // Jan
-    sourceEnd: new Date(2026, 1, 1), // Feb
-    targetYear: 2026,
-    targetMonth0: 1, // Feb
-    targetYearMonth: '2026-02',
+    sourceDays: { first: '2026-01-01', last: '2026-01-31' },
+    targetDay: '2026-02-28',
     limit: 200,
   });
   assert.equal(res.copied, 1);
@@ -184,16 +179,14 @@ test('listUsersWithRecurringTransactions returns distinct users, cursor-paginate
   await insertTx({ userId: 'user-d', isRecurrent: false }); // excluded
 
   const page1 = await acts.listUsersWithRecurringTransactions({
-    sourceStart: SOURCE_START,
-    sourceEnd: SOURCE_END,
+    sourceDays: MAY,
     limit: 2,
   });
   assert.deepEqual(page1.userIds, ['user-a', 'user-b']);
   assert.equal(page1.nextCursor, 'user-b');
 
   const page2 = await acts.listUsersWithRecurringTransactions({
-    sourceStart: SOURCE_START,
-    sourceEnd: SOURCE_END,
+    sourceDays: MAY,
     afterUserId: page1.nextCursor,
     limit: 2,
   });

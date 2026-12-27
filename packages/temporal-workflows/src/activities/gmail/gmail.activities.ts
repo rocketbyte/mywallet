@@ -1,62 +1,50 @@
 import { Context } from '@temporalio/activity';
-import { GmailClient } from './gmail-client';
+import { parseGmailMessage } from '../../infrastructure/external/email/gmail/gmail-message';
+import type { OpenMailbox } from '../../infrastructure/external/email/gmail/mailbox';
+import { describeError } from '../../shared/describe-error';
 import { FetchEmailsInput, Email } from '../../shared/types';
 
-export const createGmailActivities = (gmailClient: GmailClient) => {
-  return {
-    /**
-     * Fetch emails from Gmail based on search criteria
-     */
-    async fetchEmails(input: FetchEmailsInput): Promise<Email[]> {
-      const { query, maxResults = 50, afterDate } = input;
+const PROCESSED_LABEL = 'WALLET_PROCESSED';
 
-      // Build Gmail search query
-      let searchQuery = query;
-      if (afterDate) {
-        const dateStr = afterDate.toISOString().split('T')[0];
-        searchQuery += ` after:${dateStr}`;
-      }
+/** Activities on the mailbox of the user a workflow runs for. */
+export const createGmailActivities = (openMailbox: OpenMailbox) => ({
+  async fetchEmails(input: FetchEmailsInput): Promise<Email[]> {
+    const { userId, query, maxResults = 50, afterDate } = input;
+    // Temporal delivers dates as text.
+    const after = afterDate ? ` after:${new Date(afterDate).toISOString().slice(0, 10)}` : '';
 
-      console.log('Fetching emails with query:', searchQuery);
-
-      // Heartbeat for long-running operation
+    const mailbox = await openMailbox(userId);
+    const emails: Email[] = [];
+    for (const id of await mailbox.search(query + after, maxResults)) {
       Context.current().heartbeat();
-
-      const messages = await gmailClient.searchMessages(searchQuery, maxResults);
-
-      const emails: Email[] = [];
-
-      for (const message of messages) {
-        Context.current().heartbeat();
-
-        const fullMessage = await gmailClient.getMessage(message.id!);
-
-        const body = gmailClient.getMessageBody(fullMessage);
-        const cleanBody = gmailClient.stripHtml(body);
-
-        emails.push({
-          id: fullMessage.id!,
-          threadId: fullMessage.threadId!,
-          from: gmailClient.getHeader(fullMessage, 'From'),
-          subject: gmailClient.getHeader(fullMessage, 'Subject'),
-          date: new Date(gmailClient.getHeader(fullMessage, 'Date')),
-          body: cleanBody,
-          snippet: fullMessage.snippet || ''
-        });
-      }
-
-      console.log(`Fetched ${emails.length} emails`);
-      return emails;
-    },
-
-    /**
-     * Mark email as processed (add label)
-     */
-    async markEmailAsProcessed(emailId: string): Promise<void> {
-      await gmailClient.addLabel(emailId, 'WALLET_PROCESSED');
-      console.log(`Marked email ${emailId} as processed`);
+      const message = parseGmailMessage(await mailbox.getMessage(id));
+      emails.push({
+        id: message.id,
+        threadId: message.threadId,
+        from: message.from,
+        subject: message.subject,
+        date: new Date(Number(message.internalDate)),
+        body: message.body,
+        snippet: message.snippet,
+      });
     }
-  };
-};
+    console.log(`Fetched ${emails.length} emails`);
+    return emails;
+  },
+
+  /**
+   * Labels the email in the user's mailbox. The label is only a hint for the user, so
+   * failing to set it never fails an email that is already stored.
+   */
+  async markEmailAsProcessed(emailId: string, userId?: string): Promise<void> {
+    if (!userId) return; // scheduled by a version that did not say whose email it is
+    try {
+      const mailbox = await openMailbox(userId);
+      await mailbox.addLabel(emailId, PROCESSED_LABEL);
+    } catch (error) {
+      console.warn('Could not label a processed email', { emailId, error: describeError(error) });
+    }
+  },
+});
 
 export type GmailActivities = ReturnType<typeof createGmailActivities>;

@@ -1,10 +1,17 @@
+import { ApiError } from '../http/errors';
 import type { EmailProviderType } from './types';
 
-export class UnsupportedProviderError extends Error {
-  readonly code = 'unsupported_provider';
+export class UnsupportedProviderError extends ApiError {
+  constructor(supported: readonly EmailProviderType[]) {
+    const available = supported.join(', ') || 'none';
+    super(400, 'unsupported_provider', `This provider is not supported. Available: ${available}`, {
+      supported,
+    });
+  }
+}
 
-  constructor(public readonly provider: string, supported: readonly EmailProviderType[]) {
-    super(`Provider "${provider}" is not supported. Available: ${supported.join(', ') || '<none>'}.`);
-    this.name = 'UnsupportedProviderError';
+export class AccountNotFoundError extends ApiError {
+  constructor() {
+    super(404, 'account_not_found', 'No email account is linked');
   }
 }

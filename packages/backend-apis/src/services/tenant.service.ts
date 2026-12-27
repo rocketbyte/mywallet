@@ -5,6 +5,9 @@ import {
   User,
   type TenantInterface,
 } from '../../../temporal-workflows/src/models';
+import { DEFAULT_CURRENCY, defaultTimezone } from '../../../temporal-workflows/src/shared/wallet-settings';
+import { ValidationError } from '../http/errors';
+import { syncAnalysisSchedules } from './analysis-schedule.service';
 import type {
   AddMemberInput,
   TenantDTO,
@@ -45,13 +48,18 @@ export class TenantService {
     if (input.name !== undefined) updates.name = input.name;
     if (input.type !== undefined) updates.type = input.type;
     if (input.currency !== undefined) updates.currency = input.currency;
+    if (input.timezone !== undefined) {
+      await assertDatabaseKnows(input.timezone, user.tenantId);
+      updates.timezone = input.timezone;
+    }
     if (input.budgetLimit !== undefined) updates.budgetLimit = input.budgetLimit;
     if (input.notificationsEnabled !== undefined) updates.notificationsEnabled = input.notificationsEnabled;
     if (input.emailSyncEnabled !== undefined) updates.emailSyncEnabled = input.emailSyncEnabled;
     if (input.showBudgetToMembers !== undefined) updates.showBudgetToMembers = input.showBudgetToMembers;
 
-    const tenant = await Tenant.findByIdAndUpdate(user.tenantId, { $set: updates }, { new: true }).lean();
+    const tenant = await Tenant.findByIdAndUpdate(user.tenantId, { $set: updates }, { returnDocument: 'after' }).lean();
     if (!tenant) return null;
+    if (input.timezone !== undefined) syncAnalysisSchedules(String(tenant.primaryUserId));
 
     const members = await this.listMembers(tenant);
     return toDTO(tenant, members);
@@ -67,7 +75,7 @@ export class TenantService {
     const tenant = await this.requirePrimary(authedUserId);
 
     const newMember = await User.findOne({ email: input.email.toLowerCase().trim() }).lean();
-    if (!newMember) throw new MemberNotFoundError(`No user with email ${input.email}`);
+    if (!newMember) throw new MemberNotFoundError('No user has this email');
 
     if (String(newMember._id) === String(tenant.primaryUserId)) {
       throw new CannotRemovePrimaryError('The owner is already part of their own wallet');
@@ -84,7 +92,7 @@ export class TenantService {
           invitedBy: new Types.ObjectId(authedUserId),
         },
       },
-      { upsert: true, new: true, setDefaultsOnInsert: true },
+      { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true },
     ).lean();
 
     return memberToDTO(newMember, 'member', membership?.createdAt);
@@ -92,10 +100,12 @@ export class TenantService {
 
   async listMembersForUser(authedUserId: string): Promise<TenantMemberDTO[]> {
     const user = await User.findById(authedUserId).lean();
-    if (!user?.tenantId) return [];
-    const tenant = await Tenant.findById(user.tenantId).lean();
-    if (!tenant) return [];
-    return this.listMembers(tenant);
+    return user?.tenantId ? this.listMembersForTenant(String(user.tenantId)) : [];
+  }
+
+  async listMembersForTenant(tenantId: string): Promise<TenantMemberDTO[]> {
+    const tenant = await Tenant.findById(tenantId).lean();
+    return tenant ? this.listMembers(tenant) : [];
   }
 
   /**
@@ -112,7 +122,7 @@ export class TenantService {
 
     const result = await TenantMembership.deleteOne({ tenantId: tenant._id, userId: memberUserId });
     if (result.deletedCount === 0) {
-      throw new MemberNotFoundError(`User ${memberUserId} is not a member of this tenant`);
+      throw new MemberNotFoundError('This user is not a member of the wallet');
     }
   }
 
@@ -196,7 +206,9 @@ function toDTO(tenant: TenantShape, members: TenantMemberDTO[]): TenantDTO {
     type: tenant.type,
     name: tenant.name,
     primaryUserId: String(tenant.primaryUserId),
-    currency: tenant.currency ?? 'USD',
+    currency: tenant.currency ?? DEFAULT_CURRENCY,
+    timezone: tenant.timezone ?? defaultTimezone(),
+    timezoneIsDefault: !tenant.timezone,
     budgetLimit: tenant.budgetLimit ?? 0,
     notificationsEnabled: tenant.notificationsEnabled ?? true,
     emailSyncEnabled: tenant.emailSyncEnabled ?? false,
@@ -214,4 +226,21 @@ function memberToDTO(user: UserShape, role: 'owner' | 'member', joinedAt?: Date)
     joinedAt: joinedAt?.toISOString(),
     isPrimary: role === 'owner',
   };
+}
+
+/** MongoDB's error for a timezone it does not know. */
+const UNKNOWN_TIMEZONE = 40485;
+
+/** The database groups by day too, and its list of timezones can be older than Node's. */
+async function assertDatabaseKnows(timezone: string, tenantId: Types.ObjectId): Promise<void> {
+  try {
+    await Tenant.aggregate([
+      { $match: { _id: tenantId } },
+      { $project: { day: { $dateToString: { date: '$$NOW', timezone } } } },
+    ]);
+  } catch (error) {
+    if ((error as { code?: number }).code !== UNKNOWN_TIMEZONE) throw error;
+    const message = 'must be an IANA timezone, such as America/Santo_Domingo';
+    throw new ValidationError(`timezone: ${message}`, [{ field: 'timezone', message }]);
+  }
 }

@@ -76,8 +76,8 @@ export async function dailyTransactionAnalysisWorkflow(
 
     log.info('Daily analysis ready', { analysisId, userId: input.userId, analysisDate });
     return { status: 'ready', analysisId };
-  } catch (err: any) {
-    const reason = err?.message ?? 'analyze step failed';
+  } catch (err) {
+    const reason = (err as Error | undefined)?.message ?? 'analyze step failed';
     log.error('Daily analysis failed — persisting failed-status row', { userId: input.userId, analysisDate, reason });
 
     const { analysisId } = await persistDailyAnalysis({

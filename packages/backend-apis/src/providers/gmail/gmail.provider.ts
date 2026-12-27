@@ -1,3 +1,4 @@
+import type { Client } from '@temporalio/client';
 import { google } from 'googleapis';
 import { getTemporalClient } from '../../config/temporal-client';
 import {
@@ -9,10 +10,11 @@ import {
   GMAIL_SYNC_TASK_QUEUE
 } from '../../../../temporal-workflows/src/shared/constants';
 import { GmailAccount } from '../../../../temporal-workflows/src/models/gmail-account.model';
-import { logger } from '../../utils/logger';
+import { encryptCredential } from '../../../../temporal-workflows/src/infrastructure/security/credential-cipher';
+import { describeError, logger } from '../../utils/logger';
+import { AccountNotFoundError } from '../errors';
 import {
   AuthorizationContext,
-  AuthState,
   EmailProviderInterface,
   LinkAccountInput,
   LinkAccountResult,
@@ -31,6 +33,20 @@ function isWorkflowGoneError(err: unknown): boolean {
   return name === 'WorkflowNotFoundError' || /already completed|not found|NOT_FOUND/i.test(message);
 }
 
+const SYNC_FAILED = 'The last synchronization failed. If it does not recover, connect the mailbox again';
+
+/**
+ * Ends a sync at once. Asking it to stop would also stop Google's notifications, which
+ * the next run of the same mailbox needs.
+ */
+async function endRun(client: Client, workflowId: string): Promise<void> {
+  try {
+    await client.workflow.getHandle(workflowId).terminate('The mailbox was linked again');
+  } catch (error) {
+    if (!isWorkflowGoneError(error)) throw error;
+  }
+}
+
 /**
  * Gmail implementation of EmailProviderInterface.
  * Handles the full Gmail OAuth flow and Temporal workflow lifecycle.
@@ -40,21 +56,17 @@ function isWorkflowGoneError(err: unknown): boolean {
 export class GmailProvider implements EmailProviderInterface {
   readonly type = 'gmail';
 
-  private readonly oauth2Client = new google.auth.OAuth2(
-    process.env.GMAIL_CLIENT_ID,
-    process.env.GMAIL_CLIENT_SECRET,
-    process.env.GMAIL_REDIRECT_URI
-  );
+  /** One per use: a client keeps the credentials of the last user it worked for. */
+  private newClient() {
+    return new google.auth.OAuth2(
+      process.env.GMAIL_CLIENT_ID,
+      process.env.GMAIL_CLIENT_SECRET,
+      process.env.GMAIL_REDIRECT_URI,
+    );
+  }
 
-  /**
-   * Returns the Google OAuth2 authorization URL with the auth context
-   * embedded in `state` so the callback can verify and auto-link.
-   */
-  getAuthUrl(ctx: AuthorizationContext): string {
-    const state: AuthState = { userId: ctx.userId, email: ctx.email, provider: this.type };
-    const encodedState = Buffer.from(JSON.stringify(state)).toString('base64');
-
-    return this.oauth2Client.generateAuthUrl({
+  getAuthUrl({ email, state }: AuthorizationContext): string {
+    return this.newClient().generateAuthUrl({
       access_type: 'offline',
       scope: [
         'https://www.googleapis.com/auth/gmail.readonly',
@@ -62,8 +74,8 @@ export class GmailProvider implements EmailProviderInterface {
         'https://www.googleapis.com/auth/userinfo.email'  // needed to fetch email address after token exchange
       ],
       prompt: 'consent',
-      login_hint: ctx.email,
-      state: encodedState
+      login_hint: email,
+      state,
     });
   }
 
@@ -72,8 +84,9 @@ export class GmailProvider implements EmailProviderInterface {
    * Returns the authenticated email address and the refresh token.
    */
   async exchangeCode(code: string): Promise<{ email: string; refreshToken: string }> {
-    const { tokens } = await this.oauth2Client.getToken(code);
-    this.oauth2Client.setCredentials(tokens);
+    const client = this.newClient();
+    const { tokens } = await client.getToken(code);
+    client.setCredentials(tokens);
 
     if (!tokens.refresh_token) {
       throw new Error(
@@ -81,7 +94,7 @@ export class GmailProvider implements EmailProviderInterface {
       );
     }
 
-    const oauth2 = google.oauth2({ version: 'v2', auth: this.oauth2Client });
+    const oauth2 = google.oauth2({ version: 'v2', auth: client });
     const userInfo = await oauth2.userinfo.get();
     const email = userInfo.data.email;
 
@@ -93,11 +106,12 @@ export class GmailProvider implements EmailProviderInterface {
   }
 
   /**
-   * Starts the Gmail subscription Temporal workflow for a user.
-   * Falls back to the env-level PubSub topic when none is supplied explicitly.
+   * Stores the account and starts its sync workflow, or tells the one that already
+   * runs to use the new credential. The row is written first: the workflow reads the
+   * credential from it. A run belongs to one mailbox, so another mailbox gets a new run.
    */
   async linkAccount(input: LinkAccountInput): Promise<LinkAccountResult> {
-    const { userId, email, refreshToken } = input;
+    const { userId, email } = input;
     const pubSubTopicName = input.pubSubTopicName ?? process.env.GMAIL_PUBSUB_TOPIC ?? '';
 
     if (!pubSubTopicName) {
@@ -105,7 +119,33 @@ export class GmailProvider implements EmailProviderInterface {
     }
 
     const workflowId = `${GMAIL_SUBSCRIPTION_WORKFLOW_PREFIX}${userId}`;
+    const refreshToken = encryptCredential(userId, input.refreshToken);
     const client = await getTemporalClient();
+    const previous = await GmailAccount.findOne({ userId }).select('email').lean();
+    const isOtherMailbox = previous !== null && previous.email.toLowerCase() !== email.toLowerCase();
+    if (isOtherMailbox) await endRun(client, workflowId);
+
+    await GmailAccount.findOneAndUpdate(
+      { userId },
+      {
+        $set: { email, refreshToken, workflowId, pubSubTopicName, isActive: true, errorCount: 0 },
+        $unset: {
+          currentAccessToken: 1,
+          accessTokenExpiresAt: 1,
+          lastError: 1,
+          // The reading position belongs to a mailbox.
+          ...(isOtherMailbox && { historyId: 1, watchExpiration: 1 }),
+        },
+      },
+      { upsert: true, runValidators: true },
+    );
+
+    // A mailbox feeds one wallet: the last one it was linked to.
+    const others = await GmailAccount.find({ email, userId: { $ne: userId }, isActive: true }).select('workflowId').lean();
+    for (const other of others) {
+      await endRun(client, other.workflowId);
+      await GmailAccount.updateOne({ _id: other._id }, { $set: { isActive: false } });
+    }
 
     const workflowArgs: GmailSubscriptionInput = {
       userId,
@@ -114,8 +154,9 @@ export class GmailProvider implements EmailProviderInterface {
       pubSubTopicName,
       workflowId
     };
-
-    await client.workflow.start('gmailSubscriptionWorkflow', {
+    await client.workflow.signalWithStart('gmailSubscriptionWorkflow', {
+      signal: GMAIL_SIGNALS.FORCE_TOKEN_REFRESH,
+      signalArgs: [{ reason: 'account_linked' }],
       workflowId,
       taskQueue: GMAIL_SYNC_TASK_QUEUE,
       args: [workflowArgs]
@@ -142,11 +183,7 @@ export class GmailProvider implements EmailProviderInterface {
   async unlinkAccount(userId: string): Promise<void> {
     const account = await GmailAccount.findOne({ userId });
 
-    if (!account) {
-      const err = new Error(`No Gmail account found for user: ${userId}`) as any;
-      err.code = 'not_found';
-      throw err;
-    }
+    if (!account) throw new AccountNotFoundError();
 
     const client = await getTemporalClient();
     try {
@@ -160,8 +197,7 @@ export class GmailProvider implements EmailProviderInterface {
       if (!isWorkflowGoneError(err)) throw err;
       logger.warn('GmailProvider: stopSync target already finished — deactivating account', {
         userId,
-        workflowId: account.workflowId,
-        message: (err as Error).message
+        workflowId: account.workflowId
       });
     }
 
@@ -178,7 +214,7 @@ export class GmailProvider implements EmailProviderInterface {
    * is linked — callers map this to their preferred response shape.
    */
   async getAccountStatus(userId: string): Promise<AccountStatus | null> {
-    const account = await GmailAccount.findOne({ userId });
+    const account = await GmailAccount.findOne({ userId }).lean();
 
     if (!account) return null;
 
@@ -189,7 +225,10 @@ export class GmailProvider implements EmailProviderInterface {
       const description = await handle.describe();
       workflowStatus = description.status.name;
     } catch (err) {
-      logger.warn('GmailProvider: could not fetch workflow status', { err });
+      logger.warn('GmailProvider: could not fetch workflow status', {
+        userId,
+        error: describeError(err)
+      });
     }
 
     return {
@@ -201,7 +240,8 @@ export class GmailProvider implements EmailProviderInterface {
       watchExpiration: account.watchExpiration,
       lastSyncAt: account.lastSyncAt,
       totalEmailsSynced: account.totalEmailsSynced,
-      lastError: account.lastError,
+      // The stored text is another service's; the details are in the logs.
+      lastError: account.lastError ? SYNC_FAILED : undefined,
       errorCount: account.errorCount
     };
   }

@@ -101,7 +101,7 @@ const ModelMetaSchema = new Schema<MonthlyAnalysisModelMeta>(
 
 const MonthlyAnalysisSchema = new Schema<MonthlyAnalysisInterface>(
   {
-    userId: { type: String, required: true, index: true },
+    userId: { type: String, required: true },
     year: { type: Number, required: true },
     month: { type: Number, required: true, min: 1, max: 12 },
     currency: { type: String, required: true, default: 'USD' },
@@ -117,7 +117,6 @@ const MonthlyAnalysisSchema = new Schema<MonthlyAnalysisInterface>(
 );
 
 MonthlyAnalysisSchema.index({ userId: 1, year: 1, month: 1 }, { unique: true });
-MonthlyAnalysisSchema.index({ userId: 1, year: -1, month: -1 });
 
 export const MonthlyAnalysis = model<MonthlyAnalysisInterface>(
   'MonthlyAnalysis',

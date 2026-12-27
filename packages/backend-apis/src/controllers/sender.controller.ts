@@ -1,51 +1,29 @@
-import { Request, Response } from 'express';
-import { SenderService, CallerSenderSource } from '../services/sender.service';
+import type { Request, Response } from 'express';
+import type { z } from 'zod';
+import { SenderService } from '../services/sender.service';
 import { getDataOwnerId } from '../auth';
-import { logger } from '../utils/logger';
-
-const CALLER_SOURCES: ReadonlyArray<CallerSenderSource> = ['manual', 'onboarding'];
+import { NotFoundError, ValidationError } from '../http/errors';
+import type { AddSenderSchema } from '../types/sender.types';
 
 export class SenderController {
   private service = new SenderService();
 
   async getSenders(req: Request, res: Response) {
-    try {
-      const senders = await this.service.list(getDataOwnerId(req));
-      res.json({ senders });
-    } catch (error) {
-      logger.error('Failed to list watched senders', { error });
-      res.status(500).json({ error: 'Failed to fetch watched senders' });
-    }
+    res.json({ senders: await this.service.list(getDataOwnerId(req)) });
   }
 
-  async addSender(req: Request, res: Response) {
-    const { value, source } = req.body ?? {};
-    if (typeof value !== 'string' || !value.trim()) {
-      return res.status(400).json({ error: 'value is required' });
+  async addSender(req: Request, res: Response, { body }: { body: z.output<typeof AddSenderSchema> }) {
+    const sender = await this.service.add(getDataOwnerId(req), body.value, body.source);
+    if (!sender) {
+      const message = 'must be an email address or a domain';
+      throw new ValidationError(`value: ${message}`, [{ field: 'value', message }]);
     }
-    if (source !== undefined && !CALLER_SOURCES.includes(source)) {
-      return res.status(400).json({ error: "source must be 'manual' or 'onboarding'" });
-    }
-    try {
-      const sender = await this.service.add(getDataOwnerId(req), value, source);
-      if (!sender) {
-        return res.status(400).json({ error: 'value must be an email address or a domain' });
-      }
-      res.status(201).json({ sender });
-    } catch (error) {
-      logger.error('Failed to add watched sender', { error });
-      res.status(500).json({ error: 'Failed to add watched sender' });
-    }
+    res.status(201).json({ sender });
   }
 
-  async removeSender(req: Request, res: Response) {
-    try {
-      const removed = await this.service.remove(getDataOwnerId(req), req.params.id);
-      if (!removed) return res.status(404).json({ error: 'Watched sender not found' });
-      res.json({ message: 'Watched sender removed' });
-    } catch (error) {
-      logger.error('Failed to remove watched sender', { error });
-      res.status(500).json({ error: 'Failed to remove watched sender' });
-    }
+  async removeSender(req: Request, res: Response, { params }: { params: { id: string } }) {
+    const removed = await this.service.remove(getDataOwnerId(req), params.id);
+    if (!removed) throw new NotFoundError('Watched sender');
+    res.json({ message: 'Watched sender removed' });
   }
 }

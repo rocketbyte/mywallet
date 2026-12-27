@@ -57,28 +57,25 @@ beforeEach(async () => {
 });
 
 // --- container stub: AI gateway + pipeline-step repo -------------------------
+let modelCalls = 0;
 function buildContainer(promptVersion = 1) {
   const c = rootContainer.createChildContainer();
   c.register('AIGatewayInterface', {
     useValue: {
-      extractStructuredData: async () => ({
+      extractStructuredData: async () => (modelCalls++, {
         data: {
           summary: 'stub summary',
           fullSummary: 'stub full summary',
-          suggestions: [{ id: 'cap-dining', title: 'Cap dining', body: 'Try $50/wk', urgency: 'warn' }],
+          suggestions: [{ id: 'cap-dining', title: 'Cap dining', body: 'Cook twice a week', urgency: 'warn' }],
         },
-        confidence: 1,
-        tokensUsed: 0,
-        rawResponse: {},
+        usage: { tokensIn: 0, tokensOut: 0, isEstimate: false },
       }),
       // The stub model has no tool support — analyzers exercise the
       // single-shot fallback path in these tests.
       chatWithTools: async () => {
         throw new ToolsUnsupportedError('stub-model');
       },
-      getProviderName: () => 'stub',
       getModelName: () => 'stub-model',
-      getEndpoint: () => 'http://stub',
     },
   });
   c.register('PipelineStepRepositoryInterface', {
@@ -103,8 +100,6 @@ function buildContainer(promptVersion = 1) {
   });
   return c;
 }
-
-const USER = 'user-1';
 
 async function seedTenant(currency = 'USD') {
   await Tenant.create({
@@ -167,10 +162,10 @@ test('aggregateDailyContext budget snapshot uses current-month rows and computes
   const ctx = await aggregateDailyContext({ userId, analysisDate: '2026-05-15' });
 
   assert.ok(ctx.budgetSnapshot, 'snapshot present');
-  assert.equal(ctx.budgetSnapshot!.totalBudget, 1500);
-  assert.equal(ctx.budgetSnapshot!.totalSpent, 900);
-  assert.equal(ctx.budgetSnapshot!.percentUsed, 60);
-  assert.equal(ctx.budgetSnapshot!.daysRemainingInPeriod, 16, '31 - 15 = 16 days remaining');
+  assert.equal(ctx.budgetSnapshot.totalBudget, 1500);
+  assert.equal(ctx.budgetSnapshot.totalSpent, 900);
+  assert.equal(ctx.budgetSnapshot.percentUsed, 60);
+  assert.equal(ctx.budgetSnapshot.daysRemainingInPeriod, 16, '31 - 15 = 16 days remaining');
 });
 
 test('analysis uses a carried-forward budget and live spending, in the context and the tools', async () => {
@@ -185,7 +180,7 @@ test('analysis uses a carried-forward budget and live spending, in the context a
 
   for (const tools of [createDailyAnalysisTools(), createMonthlyAnalysisTools()]) {
     const tool = tools.find((t) => t.definition.name === 'getBudgetSnapshot')!;
-    assert.deepEqual(await tool.execute({ year: 2026, month: 5 }, { userId } as any), expected);
+    assert.deepEqual(await tool.execute({ year: 2026, month: 5 }, { userId }), expected);
   }
 });
 
@@ -246,6 +241,52 @@ test('aggregateDailyContext bounds priorSummaries to last 7, oldest-first', asyn
 
   assert.equal(ctx.priorSummaries.length, 7);
   assert.deepEqual(ctx.priorSummaries, ['day-8', 'day-9', 'day-10', 'day-11', 'day-12', 'day-13', 'day-14'], 'oldest-first window over the 7 most recent');
+});
+
+// ---------------------------------------------------------------------------
+// anomalies, and no model call for an unchanged day
+// ---------------------------------------------------------------------------
+
+const purchase = (userId: string, merchant: string, amount: number, at: string) => ({
+  userId, emailId: `em-${merchant}-${at}`, transactionDate: new Date(at), merchant, amount, currency: 'USD',
+  category: 'groceries', transactionType: 'debit' as const, processedAt: new Date(),
+});
+
+test('two charges of 950 four minutes apart are found and reported', async () => {
+  const userId = await seedTenant();
+  await Transaction.create([
+    purchase(userId, 'Bravo', 900, '2026-05-01T15:00:00.000Z'),
+    purchase(userId, 'Bravo', 950, '2026-05-28T15:00:00.000Z'),
+    purchase(userId, 'Bravo', 950, '2026-05-28T15:04:00.000Z'),
+    purchase(userId, 'Bravo', 950, '2026-05-29T15:04:00.000Z'),
+  ]);
+  const { aggregateDailyContext, analyzeDailyContext } = createAnalysisActivities(buildContainer());
+  const context = await aggregateDailyContext({ userId, analysisDate: '2026-05-28' });
+  assert.deepEqual(context.anomalies, [{ kind: 'possible_duplicate', merchant: 'Bravo', amount: 950 }]);
+  assert.equal(context.balance, -2_800, 'the balance at the end of the analyzed day');
+  const { suggestions } = await analyzeDailyContext(context);
+  assert.deepEqual(suggestions.map((s) => s.title), ['Possible duplicate charge', 'Cap dining']);
+});
+
+test('a day without changes since its ready report is not sent to the model again', async () => {
+  const userId = await seedTenant();
+  await Transaction.create(purchase(userId, 'Bravo', 950, '2026-05-28T15:00:00.000Z'));
+  const activities = createAnalysisActivities(buildContainer());
+  const run = async () => {
+    const context = await activities.aggregateDailyContext({ userId, analysisDate: '2026-05-28' });
+    const ai = await activities.analyzeDailyContext(context);
+    const inputs = { transactionCount: 1, totals: context.totals, balance: context.balance, budgetSnapshot: null };
+    await activities.persistDailyAnalysis({ userId, analysisDate: '2026-05-28', currency: 'USD', language: 'en', inputs, ai, status: 'ready' });
+    return ai;
+  };
+  modelCalls = 0;
+  const first = await run();
+  assert.equal(modelCalls, 1);
+  assert.deepEqual(await run(), first);
+  assert.equal(modelCalls, 1, 'no call for the same inputs');
+  await Transaction.create(purchase(userId, 'Uber', 20, '2026-05-28T18:00:00.000Z'));
+  await run();
+  assert.equal(modelCalls, 2, 'a new purchase of that day is a change');
 });
 
 // ---------------------------------------------------------------------------
@@ -315,8 +356,8 @@ test('persistDailyAnalysis writes a failed row with reason when ai is null', asy
 
   const row = await TransactionAnalysis.findOne({ userId }).lean();
   assert.ok(row, 'row persisted');
-  assert.equal(row!.status, 'failed');
-  assert.equal(row!.failureReason, 'AI gateway timed out');
-  assert.equal(row!.summary, '');
-  assert.equal(row!.fullSummary, '');
+  assert.equal(row.status, 'failed');
+  assert.equal(row.failureReason, 'AI gateway timed out');
+  assert.equal(row.summary, '');
+  assert.equal(row.fullSummary, '');
 });

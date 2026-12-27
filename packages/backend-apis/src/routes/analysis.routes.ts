@@ -1,4 +1,12 @@
 import { Router } from 'express';
+import { route } from '../http/route';
+import { IdParams } from '../http/schemas';
+import {
+  AnalysisListQuery,
+  MonthlyAnalysisQuery,
+  RunAnalysisSchema,
+  RunMonthlyAnalysisSchema,
+} from '../types/analysis.types';
 import { AnalysisController } from '../controllers/analysis.controller';
 
 const router = Router();
@@ -27,7 +35,13 @@ const controller = new AnalysisController();
  *       200:
  *         description: Paged list.
  */
-router.get('/', controller.list.bind(controller));
+route(
+  router,
+  'get',
+  '/',
+  { access: 'user', query: AnalysisListQuery },
+  controller.list.bind(controller),
+);
 
 /**
  * @openapi
@@ -41,7 +55,7 @@ router.get('/', controller.list.bind(controller));
  *       204:
  *         description: No analysis yet.
  */
-router.get('/latest', controller.getLatest.bind(controller));
+route(router, 'get', '/latest', { access: 'user' }, controller.getLatest.bind(controller));
 
 /**
  * @openapi
@@ -63,7 +77,13 @@ router.get('/latest', controller.getLatest.bind(controller));
  *       403:
  *         description: Caller is not the tenant owner.
  */
-router.post('/run', controller.runNow.bind(controller));
+route(
+  router,
+  'post',
+  '/run',
+  { access: 'owner', body: RunAnalysisSchema },
+  controller.runNow.bind(controller),
+);
 
 /**
  * @openapi
@@ -77,7 +97,13 @@ router.post('/run', controller.runNow.bind(controller));
  *       204:
  *         description: No monthly note yet.
  */
-router.get('/monthly/latest', controller.getLatestMonthly.bind(controller));
+route(
+  router,
+  'get',
+  '/monthly/latest',
+  { access: 'user' },
+  controller.getLatestMonthly.bind(controller),
+);
 
 /**
  * @openapi
@@ -100,7 +126,13 @@ router.get('/monthly/latest', controller.getLatestMonthly.bind(controller));
  *       403:
  *         description: Caller is not the tenant owner.
  */
-router.post('/monthly/run', controller.runMonthly.bind(controller));
+route(
+  router,
+  'post',
+  '/monthly/run',
+  { access: 'owner', body: RunMonthlyAnalysisSchema },
+  controller.runMonthly.bind(controller),
+);
 
 /**
  * @openapi
@@ -125,7 +157,13 @@ router.post('/monthly/run', controller.runMonthly.bind(controller));
  *       400:
  *         description: Missing or out-of-range year/month.
  */
-router.get('/monthly', controller.getMonthly.bind(controller));
+route(
+  router,
+  'get',
+  '/monthly',
+  { access: 'user', query: MonthlyAnalysisQuery },
+  controller.getMonthly.bind(controller),
+);
 
 /**
  * @openapi
@@ -144,6 +182,12 @@ router.get('/monthly', controller.getMonthly.bind(controller));
  *       404:
  *         description: Not found or cross-tenant.
  */
-router.get('/:id', controller.getById.bind(controller));
+route(
+  router,
+  'get',
+  '/:id',
+  { access: 'user', params: IdParams },
+  controller.getById.bind(controller),
+);
 
 export default router;

@@ -11,8 +11,9 @@
     "dev:worker": "npm run dev --workspace=@mywallet/temporal-worker",
     "dev": "concurrently \"npm run dev:api\" \"npm run dev:worker\"",
     "build": "npm run build --workspaces",
-    "lint": "eslint packages --ext .ts",
+    "lint": "eslint packages",
     "test": "jest",
+    "eval:ai": "tsx packages/backend-apis/src/evals/run.ts",
     "test:unit": "tsx --test $(find packages -path '*/__tests__/*.test.ts')",
     "seed:patterns": "tsx scripts/seed-email-patterns.ts",
     "seed:schedules": "tsx scripts/seed-daily-analysis-schedules.ts",
@@ -23,16 +24,15 @@
   },
   "devDependencies": {
     "@types/node": "^20.10.0",
-    "@typescript-eslint/eslint-plugin": "^6.13.0",
-    "@typescript-eslint/parser": "^6.13.0",
     "concurrently": "^8.2.2",
-    "eslint": "^8.54.0",
+    "eslint": "^9.39.0",
     "jest": "^29.7.0",
     "mongodb-memory-server": "^11.2.0",
     "tsx": "^4.7.0",
-    "typescript": "^5.3.2"
+    "typescript": "^5.3.2",
+    "typescript-eslint": "^8.77.0"
   },
   "engines": {
-    "node": ">=20.0.0"
+    "node": ">=20.19.0"
   }
 }

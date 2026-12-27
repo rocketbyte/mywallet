@@ -1,14 +1,17 @@
 export type EmailProviderType = 'gmail' | 'outlook';
 
 export interface AuthorizationContext {
-  userId: string;
   email: string;
+  /** Returned unchanged by the provider; proves who started the link. */
+  state: string;
 }
 
 export interface AuthState {
   userId: string;
   email: string;
   provider: EmailProviderType;
+  /** Single-use code. The other fields are only trusted when they match its request. */
+  nonce: string;
 }
 
 export interface LinkAccountInput {
@@ -45,8 +48,7 @@ export interface EmailProviderInterface {
   readonly type: EmailProviderType;
 
   /**
-   * Returns the OAuth authorization URL. The context is embedded in the
-   * `state` parameter so the callback can verify and auto-link.
+   * Returns the OAuth authorization URL, with `state` in it.
    */
   getAuthUrl(ctx: AuthorizationContext): string;
 
@@ -56,7 +58,7 @@ export interface EmailProviderInterface {
    */
   exchangeCode(code: string): Promise<{ email: string; refreshToken: string }>;
 
-  /** Starts the provider-specific sync workflow for a user. */
+  /** Stores the credential, encrypted, and starts the sync of the user's mailbox. */
   linkAccount(input: LinkAccountInput): Promise<LinkAccountResult>;
 
   /** Stops the sync workflow and marks the account inactive. */

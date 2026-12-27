@@ -1,6 +1,8 @@
 import { Budget, BudgetInterface } from '../models/budget.model';
 import { Transaction } from '../models/transaction.model';
-import { NOT_CARD_PAYMENT, monthRange, monthTotals, round2 } from './money';
+import { dayOf, monthOf, monthRange } from './calendar';
+import { countable, monthTotals, round2 } from './money';
+import type { WalletSettings } from './wallet-settings';
 
 /**
  * Resolves the **effective** budget row for `(userId, year, month)` using the
@@ -50,28 +52,28 @@ export async function resolveCategoryLimit(
 
 /**
  * Month-to-date **debit** total for a category in the calendar month containing
- * `date`, scoped to the tenant. Matches the aggregation the budget API uses to
+ * `date`, in the tenant's timezone and currency. Matches the aggregation the budget API uses to
  * compute live `spent`, so store-time evaluation sees the same figure the user
  * sees. Includes any transaction already persisted for that month.
  */
 export async function monthToDateCategorySpend(
-  userId: string,
+  wallet: WalletSettings,
   category: string,
   date: Date,
 ): Promise<number> {
+  const { year, month } = monthOf(dayOf(date, wallet.timezone));
   const rows = await Transaction.aggregate<{ _id: null; total: number }>([
     {
       $match: {
-        userId,
+        ...countable(wallet),
         category,
-        ...NOT_CARD_PAYMENT,
         transactionType: 'debit',
-        transactionDate: monthRange(date.getFullYear(), date.getMonth() + 1),
+        transactionDate: monthRange(year, month, wallet.timezone),
       },
     },
     { $group: { _id: null, total: { $sum: '$amount' } } },
   ]);
-  return rows[0]?.total ?? 0;
+  return round2(rows[0]?.total ?? 0);
 }
 
 /** The budget cap of a stored row; rows without one add up their categories. */
@@ -87,14 +89,14 @@ export function budgetTotal(budget: Pick<BudgetInterface, 'totalBudget' | 'categ
  * carried-forward) cap against spending computed from the transactions.
  */
 export async function monthBudgetFigures(
-  userId: string,
+  wallet: WalletSettings,
   year: number,
   month: number,
 ): Promise<{ totalBudget: number; totalSpent: number; percentUsed: number } | null> {
-  const budget = await resolveEffectiveBudget(userId, year, month);
+  const budget = await resolveEffectiveBudget(wallet.userId, year, month);
   if (!budget) return null;
   const totalBudget = budgetTotal(budget);
-  const { expenses } = await monthTotals(userId, year, month);
+  const { expenses } = await monthTotals(wallet, year, month);
   return {
     totalBudget,
     totalSpent: expenses,

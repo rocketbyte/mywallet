@@ -7,30 +7,19 @@
  * Run with:
  *   npx tsx --test packages/backend-apis/src/controllers/__tests__/auth-controller-alert-preferences.test.ts
  */
-import 'reflect-metadata';
 import { after, before, beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import type { Request, Response } from 'express';
-import mongoose from 'mongoose';
-import { MongoMemoryServer } from 'mongodb-memory-server';
-
-import { AuthController } from '../auth.controller';
+import { startTestApi, type TestApi } from '../../__tests__/support/test-api';
 import { User } from '../../../../temporal-workflows/src/models';
 
-const controller = new AuthController({} as never);
-
-let mongod: MongoMemoryServer;
+let api: TestApi;
 
 before(async () => {
-  mongod = await MongoMemoryServer.create();
-  await mongoose.connect(mongod.getUri());
+  api = await startTestApi();
 });
 
-after(async () => {
-  await mongoose.disconnect();
-  await mongod.stop();
-});
+after(() => api.stop());
 
 beforeEach(async () => {
   await User.deleteMany({});
@@ -47,33 +36,21 @@ async function seedUser(fields?: Record<string, unknown>) {
   return String(doc._id);
 }
 
-function fakeReqRes(userId: string, body?: unknown) {
-  const req = { user: { id: userId, provider: 'firebase' }, body } as unknown as Request;
-  const captured: { status: number; body: any } = { status: 200, body: undefined };
-  const res = {
-    status(code: number) { captured.status = code; return this; },
-    json(payload: unknown) { captured.body = payload; return this; },
-  } as unknown as Response;
-  return { req, res, captured };
-}
-
 const ALL_ON = { overBudget: true, largeTransaction: true, lowBalance: true, weeklySummary: true };
 
 test('GET /me resolves all preferences on when never set', async () => {
   const id = await seedUser();
-  const { req, res, captured } = fakeReqRes(id);
-  await controller.getMe(req, res);
-  assert.equal(captured.status, 200);
-  assert.deepEqual(captured.body.user.alertPreferences, ALL_ON);
+  const { status, body } = await api.call('GET', '/me', undefined, { user: id });
+  assert.equal(status, 200);
+  assert.deepEqual(body.user.alertPreferences, ALL_ON);
 });
 
 test('PATCH /me merges a partial patch, leaving other keys on', async () => {
   const id = await seedUser();
-  const { req, res, captured } = fakeReqRes(id, { alertPreferences: { overBudget: false } });
-  await controller.updateMe(req, res);
+  const { status, body } = await api.call('PATCH', '/me', { alertPreferences: { overBudget: false } }, { user: id });
 
-  assert.equal(captured.status, 200);
-  assert.deepEqual(captured.body.user.alertPreferences, {
+  assert.equal(status, 200);
+  assert.deepEqual(body.user.alertPreferences, {
     overBudget: false, largeTransaction: true, lowBalance: true, weeklySummary: true,
   });
 
@@ -84,35 +61,27 @@ test('PATCH /me merges a partial patch, leaving other keys on', async () => {
 test('PATCH /me merges successive patches without clobbering earlier keys', async () => {
   const id = await seedUser();
 
-  await controller.updateMe(...twoArgs(fakeReqRes(id, { alertPreferences: { overBudget: false } })));
-  const { req, res, captured } = fakeReqRes(id, { alertPreferences: { weeklySummary: false } });
-  await controller.updateMe(req, res);
+  await api.call('PATCH', '/me', { alertPreferences: { overBudget: false } }, { user: id });
+  const { body } = await api.call('PATCH', '/me', { alertPreferences: { weeklySummary: false } }, { user: id });
 
-  assert.deepEqual(captured.body.user.alertPreferences, {
+  assert.deepEqual(body.user.alertPreferences, {
     overBudget: false, largeTransaction: true, lowBalance: true, weeklySummary: false,
   });
 });
 
 test('PATCH /me rejects a non-boolean preference with 400 and persists nothing', async () => {
   const id = await seedUser({ alertPreferences: { overBudget: false } });
-  const { req, res, captured } = fakeReqRes(id, { alertPreferences: { overBudget: 'nope' } });
-  await controller.updateMe(req, res);
+  const { status } = await api.call('PATCH', '/me', { alertPreferences: { overBudget: 'nope' } }, { user: id });
 
-  assert.equal(captured.status, 400);
+  assert.equal(status, 400);
   const stored = await User.findById(id).lean();
   assert.equal(stored!.alertPreferences!.overBudget, false, 'rejected update left the prior value intact');
 });
 
 test('PATCH /me updates alertPreferences without disturbing theme', async () => {
   const id = await seedUser({ theme: 'dark' });
-  const { req, res, captured } = fakeReqRes(id, { alertPreferences: { lowBalance: false } });
-  await controller.updateMe(req, res);
+  const { body } = await api.call('PATCH', '/me', { alertPreferences: { lowBalance: false } }, { user: id });
 
-  assert.equal(captured.body.user.theme, 'dark');
-  assert.equal(captured.body.user.alertPreferences.lowBalance, false);
+  assert.equal(body.user.theme, 'dark');
+  assert.equal(body.user.alertPreferences.lowBalance, false);
 });
-
-/** Helper to spread a fakeReqRes into updateMe's (req, res) args. */
-function twoArgs(x: { req: Request; res: Response }): [Request, Response] {
-  return [x.req, x.res];
-}

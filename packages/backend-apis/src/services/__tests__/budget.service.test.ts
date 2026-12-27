@@ -187,30 +187,30 @@ test('a member with hidden budget values gets neither balance nor its basis', as
   assert.equal(masked.balanceBasis, null);
 });
 
+const chatContext = (currency: string) => ({ wallet: { userId: TENANT_USER, currency, timezone: 'UTC' }, userText: '' });
+
 test('the chat budget tool returns the same figures as the budget endpoint', async () => {
   await seedBudget(PREV_YEAR, PREV_MONTH, { Food: 1000 });
   await seedDebit(CUR_YEAR, CUR_MONTH, 'Food', 400);
   await Tenant.create({ primaryUserId: TENANT_USER, type: 'individual', currency: 'EUR' });
   await Budget.updateMany({ userId: USER }, { $set: { userId: TENANT_USER } });
-  await Transaction.updateMany({ userId: USER }, { $set: { userId: TENANT_USER } });
+  await Transaction.updateMany({ userId: USER }, { $set: { userId: TENANT_USER, currency: 'EUR' } });
 
   const dto = (await service.getCurrent(TENANT_USER))!;
-  assert.deepEqual(await TOOL_EXECUTORS.get_budget(TENANT_USER, {}), {
-    currency: 'EUR',
+  assert.deepEqual(await TOOL_EXECUTORS.get_budget(chatContext('EUR'), {}), {
     monthlyLimit: dto.totalBudget,
     spentThisMonth: dto.totalSpent,
-    cardCosts: 0,
+    cardCosts: undefined,
     remaining: 600,
     balanceBasis: 'budget',
-    hasCustomBudget: true,
   });
 });
 
 test('the chat budget tool reports no limit, not zero, without a budget', async () => {
   await seedDebit(CUR_YEAR, CUR_MONTH, 'Food', 40);
-  await Transaction.updateMany({ userId: USER }, { $set: { userId: TENANT_USER } });
-  const out = (await TOOL_EXECUTORS.get_budget(TENANT_USER, {})) as Record<string, unknown>;
+  await Transaction.updateMany({ userId: USER }, { $set: { userId: TENANT_USER, currency: 'EUR' } });
+  const out = (await TOOL_EXECUTORS.get_budget(chatContext('EUR'), {})) as Record<string, unknown>;
   assert.equal(out.monthlyLimit, null);
-  assert.equal(out.remaining, null);
+  assert.equal(out.remaining, undefined);
   assert.equal(out.spentThisMonth, 40);
 });

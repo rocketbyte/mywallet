@@ -1,4 +1,6 @@
 import { Router } from 'express';
+import { route } from '../http/route';
+import { StartEmailProcessingSchema, WorkflowParams } from '../types/workflow.types';
 import { WorkflowController } from '../controllers/workflow.controller';
 
 const router = Router();
@@ -53,7 +55,13 @@ const controller = new WorkflowController();
  *       500:
  *         $ref: '#/components/responses/ServerError'
  */
-router.post('/email-processing', controller.startEmailProcessing.bind(controller));
+route(
+  router,
+  'post',
+  '/email-processing',
+  { access: 'owner', body: StartEmailProcessingSchema },
+  controller.startEmailProcessing.bind(controller),
+);
 
 /**
  * @openapi
@@ -80,7 +88,13 @@ router.post('/email-processing', controller.startEmailProcessing.bind(controller
  *       500:
  *         $ref: '#/components/responses/ServerError'
  */
-router.get('/:workflowId', controller.getWorkflowStatus.bind(controller));
+route(
+  router,
+  'get',
+  '/:workflowId',
+  { access: 'owner', params: WorkflowParams },
+  controller.getWorkflowStatus.bind(controller),
+);
 
 /**
  * @openapi
@@ -110,6 +124,12 @@ router.get('/:workflowId', controller.getWorkflowStatus.bind(controller));
  *       500:
  *         $ref: '#/components/responses/ServerError'
  */
-router.post('/:workflowId/cancel', controller.cancelWorkflow.bind(controller));
+route(
+  router,
+  'post',
+  '/:workflowId/cancel',
+  { access: 'owner', params: WorkflowParams },
+  controller.cancelWorkflow.bind(controller),
+);
 
 export default router;

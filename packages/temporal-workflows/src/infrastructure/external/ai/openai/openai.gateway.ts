@@ -1,46 +1,16 @@
-/**
- * OpenAI Gateway (Layer 4 - Frameworks & Drivers)
- * Implements AIGatewayInterface interface for OpenAI
- * Handles OpenAI-specific API interactions
- */
-import { injectable, inject } from 'tsyringe';
+/** The AI gateway over any OpenAI-compatible API. */
 import OpenAI from 'openai';
 import {
   AIGatewayInterface,
   ExtractionRequest,
   ExtractionResult,
-  ToolChatMessage,
   ToolChatRequest,
   ToolChatResult,
   ToolsUnsupportedError,
 } from '../../../../application/interfaces/gateways/ai-gateway.interface';
+import { recordAiUsage, usageOf } from '../../../../shared/ai-usage';
 import { parseJsonContent } from './parse-json-content';
 import { isToolsUnsupportedError } from './tools-support';
-
-function toOpenAIMessage(m: ToolChatMessage): any {
-  if (m.role === 'assistant') {
-    return {
-      role: 'assistant',
-      // Empty string, not null: some OpenAI-compatible providers (e.g.
-      // Cloudflare Workers AI) reject assistant messages without a content
-      // string even when tool_calls are present.
-      content: m.content ?? '',
-      ...(m.toolCalls && m.toolCalls.length > 0
-        ? {
-            tool_calls: m.toolCalls.map((c) => ({
-              id: c.id,
-              type: 'function' as const,
-              function: { name: c.name, arguments: c.arguments },
-            })),
-          }
-        : {}),
-    };
-  }
-  if (m.role === 'tool') {
-    return { role: 'tool', tool_call_id: m.toolCallId, content: m.content };
-  }
-  return { role: m.role, content: m.content };
-}
 
 /**
  * Models that must NOT be sent OpenAI-style strict `response_format:
@@ -58,99 +28,76 @@ function supportsStrictJsonObject(modelName: string): boolean {
   return true;
 }
 
-@injectable()
 export class OpenAIGateway implements AIGatewayInterface {
-  private client: OpenAI;
-  private modelName: string;
-  private endpoint: string;
+  private readonly client: OpenAI;
+  private readonly modelName: string;
 
-  constructor(
-    @inject('OpenAIConfig') config: { apiKey: string; model: string; endpoint?: string }
-  ) {
+  constructor(config: { apiKey: string; model: string; endpoint?: string }) {
     this.modelName = config.model || 'gpt-4o-mini';
-    this.endpoint = config.endpoint || 'https://api.openai.com/v1';
     this.client = new OpenAI({
       apiKey: config.apiKey,
-      baseURL: this.endpoint
+      baseURL: config.endpoint || 'https://api.openai.com/v1',
+      // Temporal retries; retries hidden here would be calls nobody counts.
+      maxRetries: 0,
     });
   }
 
-  /**
-   * Extract structured data using OpenAI
-   */
   async extractStructuredData(request: ExtractionRequest): Promise<ExtractionResult> {
-    const completion = await this.client.chat.completions.create({
-      model: this.modelName,
-      messages: [
-        { role: 'system', content: request.systemPrompt },
-        { role: 'user', content: request.userPrompt }
-      ],
-      ...(request.responseFormat === 'json' && supportsStrictJsonObject(this.modelName)
-        ? { response_format: { type: 'json_object' as const } }
-        : {}),
-      temperature: request.temperature ?? 0.1,
-      max_tokens: request.maxTokens ?? 500
-    });
-
-    const content = completion.choices[0].message.content;
-    const data = content ? parseJsonContent(content) : {};
-
-    return {
-      data,
-      confidence: data.confidence ?? 0.8,
-      tokensUsed: completion.usage?.total_tokens,
-      rawResponse: completion
-    };
+    const { message, usage } = await this.complete(request);
+    return { data: jsonOf(message.content), usage };
   }
 
-  /**
-   * One tool-calling chat round. The caller owns the loop; this method only
-   * translates between the neutral ToolChat types and the OpenAI wire format.
-   */
   async chatWithTools(request: ToolChatRequest): Promise<ToolChatResult> {
-    let completion;
+    const tools = request.tools.map((tool) => ({ type: 'function' as const, function: { ...tool } }));
     try {
-      completion = await this.client.chat.completions.create({
-        model: this.modelName,
-        messages: request.messages.map(toOpenAIMessage),
-        tools: request.tools.map((t) => ({
-          type: 'function' as const,
-          function: { name: t.name, description: t.description, parameters: t.parameters },
-        })),
-        ...(request.responseFormat === 'json' && supportsStrictJsonObject(this.modelName)
-          ? { response_format: { type: 'json_object' as const } }
-          : {}),
-        temperature: request.temperature ?? 0.1,
-        max_tokens: request.maxTokens ?? 500
-      });
-    } catch (err: any) {
-      if (isToolsUnsupportedError(err)) {
-        throw new ToolsUnsupportedError(this.modelName, err?.message);
-      }
-      throw err;
+      const { message, usage } = await this.complete(request, tools);
+      const toolCalls = (message.tool_calls ?? []).flatMap((call) =>
+        call.type === 'function' ? [{ id: call.id, name: call.function.name, arguments: call.function.arguments }] : [],
+      );
+      return { toolCalls, data: toolCalls.length > 0 ? null : jsonOf(message.content), usage };
+    } catch (error) {
+      if (isToolsUnsupportedError(error)) throw new ToolsUnsupportedError(this.modelName, (error as Error).message);
+      throw error;
     }
-
-    const message = completion.choices[0].message;
-    const toolCalls = (message.tool_calls ?? [])
-      .filter((c: any) => c.type === 'function')
-      .map((c: any) => ({ id: c.id, name: c.function.name, arguments: c.function.arguments }));
-
-    return {
-      toolCalls,
-      content: toolCalls.length > 0 ? null : message.content,
-      tokensUsed: completion.usage?.total_tokens
-    };
-  }
-
-  getProviderName(): string {
-    return 'openai';
   }
 
   getModelName(): string {
     return this.modelName;
   }
 
-  getEndpoint(): string {
-    return this.endpoint;
+  /** The one place a model is called, so that every call is counted. */
+  private async complete(request: ExtractionRequest, tools?: OpenAI.Chat.Completions.ChatCompletionTool[]) {
+    const messages = [
+      { role: 'system' as const, content: request.systemPrompt },
+      { role: 'user' as const, content: request.userPrompt },
+    ];
+    const sent = JSON.stringify(tools ? { messages, tools } : messages);
+    let completion;
+    try {
+      completion = await this.client.chat.completions.create({
+        model: this.modelName,
+        messages,
+        ...(tools && { tools }),
+        ...(supportsStrictJsonObject(this.modelName) && { response_format: { type: 'json_object' as const } }),
+        temperature: request.temperature ?? 0.1,
+        max_tokens: request.maxTokens ?? 500,
+      });
+    } catch (error) {
+      await recordAiUsage(request.caller, this.modelName, usageOf(null, sent, ''), { failed: true });
+      throw error;
+    }
+    const message = completion.choices[0]?.message ?? { content: null, tool_calls: undefined };
+    const received = `${message.content ?? ''}${message.tool_calls ? JSON.stringify(message.tool_calls) : ''}`;
+    const usage = usageOf(completion.usage, sent, received);
+    await recordAiUsage(request.caller, this.modelName, usage);
+    return { message, usage };
+  }
+}
+
+function jsonOf(content: string | null): unknown {
+  try {
+    return content ? parseJsonContent(content) : null;
+  } catch {
+    return null;
   }
 }

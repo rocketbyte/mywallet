@@ -1,84 +1,52 @@
 /**
- * API/controller + service tests for the monthly note endpoints.
+ * API and service tests for the monthly note endpoints.
  *
  * Run with:
  *   npx tsx --test packages/backend-apis/src/controllers/__tests__/monthly-analysis.api.test.ts
- *
- * The controller validation paths (400/403) are driven with mock req/res — no
- * Mongo or Temporal needed because validation returns before any service call.
- * The read contract (`getLatest`/`getByMonth`) is covered against
- * mongodb-memory-server through the service layer the endpoints delegate to.
  */
-import 'reflect-metadata';
 import { after, before, beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import mongoose from 'mongoose';
-import { MongoMemoryServer } from 'mongodb-memory-server';
 
-import { AnalysisController } from '../analysis.controller';
+import { startTestApi, type TestApi } from '../../__tests__/support/test-api';
 import { MonthlyAnalysisService } from '../../services/monthly-analysis.service';
-import { MonthlyAnalysis } from '../../../../temporal-workflows/src/models';
+import { MonthlyAnalysis, Tenant, TenantMembership } from '../../../../temporal-workflows/src/models';
 
-// --- mock req/res ------------------------------------------------------------
-function mockRes() {
-  const res: any = { statusCode: 200, body: undefined, ended: false };
-  res.status = (c: number) => { res.statusCode = c; return res; };
-  res.json = (b: any) => { res.body = b; return res; };
-  res.end = () => { res.ended = true; return res; };
-  return res;
-}
-
-const controller = new AnalysisController();
-
-// ---------------------------------------------------------------------------
-// Validation paths (no infra)
-// ---------------------------------------------------------------------------
-
-test('getMonthly returns 400 on out-of-range month', async () => {
-  const res = mockRes();
-  await controller.getMonthly({ query: { year: '2026', month: '13' } } as any, res);
-  assert.equal(res.statusCode, 400);
-});
-
-test('getMonthly returns 400 on missing params', async () => {
-  const res = mockRes();
-  await controller.getMonthly({ query: {} } as any, res);
-  assert.equal(res.statusCode, 400);
-});
-
-test('runMonthly returns 403 for a non-owner', async () => {
-  const res = mockRes();
-  // id !== dataOwnerId → not the tenant owner
-  await controller.runMonthly({ user: { id: 'member-1', dataOwnerId: 'owner-9' }, body: {} } as any, res);
-  assert.equal(res.statusCode, 403);
-});
-
-test('runMonthly returns 400 for an owner with an out-of-range month', async () => {
-  const res = mockRes();
-  await controller.runMonthly({ user: { id: 'u1', dataOwnerId: 'u1' }, body: { month: 13 } } as any, res);
-  assert.equal(res.statusCode, 400);
-});
-
-// ---------------------------------------------------------------------------
-// Read contract via the service (mongodb-memory-server)
-// ---------------------------------------------------------------------------
-let mongod: MongoMemoryServer;
+let api: TestApi;
 const service = new MonthlyAnalysisService();
-const USER = 'user-read';
+const USER = String(new mongoose.Types.ObjectId());
 
 before(async () => {
-  mongod = await MongoMemoryServer.create();
-  await mongoose.connect(mongod.getUri());
+  api = await startTestApi();
 });
 
-after(async () => {
-  await mongoose.disconnect();
-  await mongod.stop();
-});
+after(() => api.stop());
 
 beforeEach(async () => {
   await MonthlyAnalysis.deleteMany({});
+});
+
+test('getMonthly returns 400 on out-of-range month', async () => {
+  const res = await api.call('GET', '/analyses/monthly?year=2026&month=13', undefined, { user: USER });
+  assert.equal(res.status, 400);
+});
+
+test('getMonthly returns 400 on missing params', async () => {
+  assert.equal((await api.call('GET', '/analyses/monthly', undefined, { user: USER })).status, 400);
+});
+
+test('runMonthly returns 403 for a non-owner', async () => {
+  const member = String(new mongoose.Types.ObjectId());
+  const wallet = await Tenant.create({ primaryUserId: USER });
+  await TenantMembership.create({ tenantId: wallet._id, userId: member, invitedBy: USER });
+  const res = await api.call('POST', '/analyses/monthly/run', {}, { user: member, wallet: String(wallet._id) });
+  assert.equal(res.status, 403);
+});
+
+test('runMonthly returns 400 for an owner with an out-of-range month', async () => {
+  const res = await api.call('POST', '/analyses/monthly/run', { month: 13 }, { user: USER });
+  assert.equal(res.status, 400);
 });
 
 async function seedNote(year: number, month: number, note: string) {

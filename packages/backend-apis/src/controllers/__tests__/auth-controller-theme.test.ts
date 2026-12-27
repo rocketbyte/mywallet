@@ -7,31 +7,19 @@
  * Run with:
  *   npx tsx --test packages/backend-apis/src/controllers/__tests__/auth-controller-theme.test.ts
  */
-import 'reflect-metadata';
 import { after, before, beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import type { Request, Response } from 'express';
-import mongoose from 'mongoose';
-import { MongoMemoryServer } from 'mongodb-memory-server';
-
-import { AuthController } from '../auth.controller';
+import { startTestApi, type TestApi } from '../../__tests__/support/test-api';
 import { User } from '../../../../temporal-workflows/src/models';
 
-// Neither getMe nor updateMe touch the email-provider registry.
-const controller = new AuthController({} as never);
-
-let mongod: MongoMemoryServer;
+let api: TestApi;
 
 before(async () => {
-  mongod = await MongoMemoryServer.create();
-  await mongoose.connect(mongod.getUri());
+  api = await startTestApi();
 });
 
-after(async () => {
-  await mongoose.disconnect();
-  await mongod.stop();
-});
+after(() => api.stop());
 
 beforeEach(async () => {
   await User.deleteMany({});
@@ -48,32 +36,19 @@ async function seedUser(fields?: { theme?: string; language?: string }) {
   return String(doc._id);
 }
 
-/** Minimal Express req/res doubles that capture status + json. */
-function fakeReqRes(userId: string, body?: unknown) {
-  const req = { user: { id: userId, provider: 'firebase' }, body } as unknown as Request;
-  const captured: { status: number; body: any } = { status: 200, body: undefined };
-  const res = {
-    status(code: number) { captured.status = code; return this; },
-    json(payload: unknown) { captured.body = payload; return this; },
-  } as unknown as Response;
-  return { req, res, captured };
-}
-
 test('GET /me omits theme when the user has never chosen one (light default)', async () => {
   const id = await seedUser();
-  const { req, res, captured } = fakeReqRes(id);
-  await controller.getMe(req, res);
-  assert.equal(captured.status, 200);
-  assert.equal(captured.body.user.theme, undefined);
+  const { status, body } = await api.call('GET', '/me', undefined, { user: id });
+  assert.equal(status, 200);
+  assert.equal(body.user.theme, undefined);
 });
 
 test('PATCH /me persists a supported theme and returns the updated user', async () => {
   const id = await seedUser();
-  const { req, res, captured } = fakeReqRes(id, { theme: 'dark' });
-  await controller.updateMe(req, res);
+  const { status, body } = await api.call('PATCH', '/me', { theme: 'dark' }, { user: id });
 
-  assert.equal(captured.status, 200);
-  assert.equal(captured.body.user.theme, 'dark');
+  assert.equal(status, 200);
+  assert.equal(body.user.theme, 'dark');
 
   const stored = await User.findById(id).lean();
   assert.equal(stored!.theme, 'dark');
@@ -81,28 +56,25 @@ test('PATCH /me persists a supported theme and returns the updated user', async 
 
 test('GET /me round-trips a stored theme', async () => {
   const id = await seedUser({ theme: 'dark' });
-  const { req, res, captured } = fakeReqRes(id);
-  await controller.getMe(req, res);
-  assert.equal(captured.body.user.theme, 'dark');
+  const { body } = await api.call('GET', '/me', undefined, { user: id });
+  assert.equal(body.user.theme, 'dark');
 });
 
 test('PATCH /me switches dark back to light', async () => {
   const id = await seedUser({ theme: 'dark' });
-  const { req, res, captured } = fakeReqRes(id, { theme: 'light' });
-  await controller.updateMe(req, res);
+  const { status, body } = await api.call('PATCH', '/me', { theme: 'light' }, { user: id });
 
-  assert.equal(captured.status, 200);
-  assert.equal(captured.body.user.theme, 'light');
+  assert.equal(status, 200);
+  assert.equal(body.user.theme, 'light');
   const stored = await User.findById(id).lean();
   assert.equal(stored!.theme, 'light');
 });
 
 test('PATCH /me rejects an unsupported theme with 400 and persists nothing', async () => {
   const id = await seedUser({ theme: 'dark' });
-  const { req, res, captured } = fakeReqRes(id, { theme: 'solarized' });
-  await controller.updateMe(req, res);
+  const { status } = await api.call('PATCH', '/me', { theme: 'solarized' }, { user: id });
 
-  assert.equal(captured.status, 400);
+  assert.equal(status, 400);
   const stored = await User.findById(id).lean();
   assert.equal(stored!.theme, 'dark', 'rejected update left the prior value intact');
 });
@@ -112,29 +84,26 @@ test('PATCH /me updates theme without disturbing language, and vice versa', asyn
 
   // Set theme only — language must survive untouched.
   {
-    const { req, res, captured } = fakeReqRes(id, { theme: 'dark' });
-    await controller.updateMe(req, res);
-    assert.equal(captured.status, 200);
-    assert.equal(captured.body.user.theme, 'dark');
-    assert.equal(captured.body.user.language, 'es');
+    const { status, body } = await api.call('PATCH', '/me', { theme: 'dark' }, { user: id });
+    assert.equal(status, 200);
+    assert.equal(body.user.theme, 'dark');
+    assert.equal(body.user.language, 'es');
   }
 
   // Set language only — theme must survive untouched.
   {
-    const { req, res, captured } = fakeReqRes(id, { language: 'en' });
-    await controller.updateMe(req, res);
-    assert.equal(captured.status, 200);
-    assert.equal(captured.body.user.language, 'en');
-    assert.equal(captured.body.user.theme, 'dark');
+    const { status, body } = await api.call('PATCH', '/me', { language: 'en' }, { user: id });
+    assert.equal(status, 200);
+    assert.equal(body.user.language, 'en');
+    assert.equal(body.user.theme, 'dark');
   }
 });
 
 test('PATCH /me can set language and theme together', async () => {
   const id = await seedUser();
-  const { req, res, captured } = fakeReqRes(id, { language: 'es', theme: 'dark' });
-  await controller.updateMe(req, res);
+  const { status, body } = await api.call('PATCH', '/me', { language: 'es', theme: 'dark' }, { user: id });
 
-  assert.equal(captured.status, 200);
-  assert.equal(captured.body.user.language, 'es');
-  assert.equal(captured.body.user.theme, 'dark');
+  assert.equal(status, 200);
+  assert.equal(body.user.language, 'es');
+  assert.equal(body.user.theme, 'dark');
 });

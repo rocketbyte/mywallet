@@ -54,7 +54,7 @@ const ALIASES: Record<string, string> = {
 };
 
 /** Pure mapping: any raw category string → canonical key. Unknown → 'other'. */
-export function canonicalCategory(raw?: string | null): string {
+function canonicalCategory(raw?: string | null): string {
   if (!raw) return 'other';
   const k = raw.trim().toLowerCase();
   if (CANONICAL.has(k)) return k;

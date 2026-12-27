@@ -194,6 +194,13 @@ mongodb:
 
 # Application configuration
 app:
+  # Proxies between the internet and the API: the ingress controller alone is 1. Add one
+  # for each other proxy in front of it, such as a CDN or a tunnel.
+  trustProxyHops: 1
+
+  # Timezone of tenants that have not chosen one
+  defaultTimezone: "America/Santo_Domingo"
+
   # CORS — comma-separated allowlist of frontend origins permitted to make
   # cross-origin browser requests. Firebase Hosting serves the app from both
   # the .web.app and .firebaseapp.com origins, so both are listed.
@@ -211,11 +218,7 @@ app:
     litellmBaseUrl: "http://litellm.llm.svc.cluster.local:4000/v1"
     model: "groq/gpt-oss-120b"  # Worker pipeline. Must match a model_name in llm-platform/apps/litellm/manifests/configmap.yaml
     chatModel: "gemini-2.5-flash-lite"  # Chat endpoint only. Same constraint — must be a model_name on the gateway.
-
-  # DB provider — 'mongodb' | 'prisma' (Supabase)
-  # DATABASE_URL and DIRECT_URL are managed via kubectl in the secret (never committed)
-  db:
-    provider: "mongodb"
+    chatDailyTokenLimit: "200000"  # Per tenant and day, in and out.
 
 # Labels to apply to all resources
 labels:

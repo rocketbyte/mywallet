@@ -1,6 +1,6 @@
 /**
  * Unit tests for the request-hardening helpers: secret redaction (A09) and
- * scalar-parameter coercion that blocks NoSQL operator injection (A03).
+ * the filter validation that blocks NoSQL operator injection (A03).
  *
  * Run with:
  *   npx tsx --test packages/backend-apis/src/utils/__tests__/security-utils.test.ts
@@ -9,7 +9,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { redact } from '../logger';
-import { scalarParam } from '../request.utils';
+import { TransactionListQuery } from '../../types/transaction.types';
 
 test('redact masks secret-bearing fields case-insensitively', () => {
   const out = redact({
@@ -17,7 +17,7 @@ test('redact masks secret-bearing fields case-insensitively', () => {
     Authorization: 'Bearer abc',
     password: 'hunter2',
     merchant: 'Coffee Shop',
-  }) as Record<string, unknown>;
+  });
 
   assert.equal(out.refreshToken, '[REDACTED]');
   assert.equal(out.Authorization, '[REDACTED]');
@@ -52,16 +52,10 @@ test('redact passes through primitives unchanged', () => {
   assert.equal(redact(null), null);
 });
 
-test('scalarParam returns strings as-is', () => {
-  assert.equal(scalarParam('groceries'), 'groceries');
-});
-
-test('scalarParam drops operator-injection objects', () => {
+test('a filter accepts text and nothing else', () => {
+  assert.deepEqual(TransactionListQuery.parse({ category: 'groceries' }).category, ['groceries']);
+  assert.equal(TransactionListQuery.parse({}).category, undefined);
   // Express parses ?category[$ne]=x into an object — must not reach Mongo.
-  assert.equal(scalarParam({ $ne: 'groceries' }), undefined);
-});
-
-test('scalarParam drops arrays and undefined', () => {
-  assert.equal(scalarParam(['a', 'b']), undefined);
-  assert.equal(scalarParam(undefined), undefined);
+  assert.equal(TransactionListQuery.safeParse({ category: { $ne: 'groceries' } }).success, false);
+  assert.equal(TransactionListQuery.safeParse({ search: ['a', 'b'] }).success, false);
 });

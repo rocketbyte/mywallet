@@ -1,40 +1,47 @@
-import rateLimit, { type Options } from 'express-rate-limit';
+import type { Request } from 'express';
+import rateLimit, { type RateLimitRequestHandler } from 'express-rate-limit';
+import { ApiError } from '../http/errors';
 
-const TOO_MANY = { error: 'TooManyRequests', message: 'Rate limit exceeded — slow down and retry shortly.' };
+const WINDOW_MS = 60 * 1000;
 
-const base: Partial<Options> = {
-  standardHeaders: true, // RateLimit-* headers
-  legacyHeaders: false,
-  message: TOO_MANY,
-};
+/** Signed-in requests count per user, so people behind one address never share a limit. */
+function callerKey(req: Request): string {
+  return req.user ? `user:${req.user.id}` : `address:${addressKey(req.ip)}`;
+}
 
-/**
- * Baseline limiter applied to every route. Generous enough for normal app use;
- * exists to blunt scraping and brute-force against the whole surface.
- */
-export const baselineLimiter = rateLimit({
-  ...base,
-  windowMs: 60 * 1000,
-  limit: 300,
-});
+/** One home or server owns a whole IPv6 /64, so it counts as one address. */
+export function addressKey(ip = 'unknown'): string {
+  const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/i.exec(ip);
+  if (mapped) return mapped[1];
+  if (!ip.includes(':')) return ip;
+  const [head, tail] = ip.split('::');
+  const start = head ? head.split(':') : [];
+  const end = tail ? tail.split(':') : [];
+  const zeros = tail === undefined ? 0 : 8 - start.length - end.length;
+  const groups = [...start, ...Array<string>(Math.max(0, zeros)).fill('0'), ...end];
+  return groups.slice(0, 4).join(':');
+}
 
-/**
- * Stricter limiter for unauthenticated, externally-reachable endpoints
- * (Gmail webhook, OAuth callback) where a flood is pure abuse.
- */
-export const publicEndpointLimiter = rateLimit({
-  ...base,
-  windowMs: 60 * 1000,
-  limit: 60,
-});
+export function limitPerMinute(limit: number, skip: (req: Request) => boolean = () => false): RateLimitRequestHandler {
+  return rateLimit({
+    windowMs: WINDOW_MS,
+    limit,
+    skip,
+    standardHeaders: true,
+    legacyHeaders: false,
+    keyGenerator: callerKey,
+    // The address is taken from the proxy setting of the app, checked by a test.
+    validate: { trustProxy: false, xForwardedForHeader: false },
+    handler: (_req, _res, next) =>
+      next(new ApiError(429, 'TooManyRequests', 'Too many requests. Wait a moment and try again')),
+  });
+}
 
-/**
- * Tight limiter for the LLM-backed chat endpoint, where each request costs
- * model tokens. Keyed per authenticated user when available, else per IP.
- */
-export const chatLimiter = rateLimit({
-  ...base,
-  windowMs: 60 * 1000,
-  limit: 20,
-  keyGenerator: (req) => req.user?.id ?? req.ip ?? 'anonymous',
-});
+/** Per caller, over the whole API. Generous: it stops scraping and brute force. */
+export const API_LIMIT = 300;
+/** Per address, on endpoints that anyone can reach. */
+export const PUBLIC_LIMIT = 60;
+/** Per address, on the Gmail webhook: every notification comes from a few Google addresses. */
+export const WEBHOOK_LIMIT = 600;
+/** Per user, on the assistant: every message costs tokens. */
+export const CHAT_LIMIT = 20;

@@ -1,7 +1,9 @@
 import { google } from 'googleapis';
-import { OAuth2Client } from 'google-auth-library';
+import { OAuth2Client, type Credentials } from 'google-auth-library';
 import { injectable, inject } from 'tsyringe';
 import { MailSyncGatewayInterface } from '../../../../application/interfaces/gateways/mail-sync-gateway.interface';
+import { addedMessages } from './added-messages';
+import { parseGmailMessage } from './gmail-message';
 import {
   FetchGmailChangesInput,
   FetchGmailChangesOutput,
@@ -22,12 +24,21 @@ export class GmailSyncGateway implements MailSyncGatewayInterface {
     @inject('OAuth2Client') private oauth2Client: OAuth2Client
   ) {}
 
-  async refreshAccessToken(input: RefreshGmailTokenInput): Promise<RefreshGmailTokenOutput> {
-    this.oauth2Client.setCredentials({
-      refresh_token: input.refreshToken
-    });
+  /**
+   * A client of its own for each call. Several mailboxes are synced at the same time,
+   * and a shared client would send one user's request with another user's credential.
+   */
+  private clientWith(credentials: Credentials): OAuth2Client {
+    const { _clientId, _clientSecret } = this.oauth2Client;
+    const client = new OAuth2Client(_clientId, _clientSecret);
+    client.setCredentials(credentials);
+    return client;
+  }
 
-    const { credentials } = await this.oauth2Client.refreshAccessToken();
+  async refreshAccessToken(input: RefreshGmailTokenInput): Promise<RefreshGmailTokenOutput> {
+    const client = this.clientWith({ refresh_token: input.refreshToken });
+
+    const { credentials } = await client.refreshAccessToken();
 
     if (!credentials.access_token) {
       throw new Error('Failed to refresh access token');
@@ -42,9 +53,11 @@ export class GmailSyncGateway implements MailSyncGatewayInterface {
   }
 
   async renewWatch(input: RenewGmailWatchInput): Promise<RenewGmailWatchOutput> {
-    this.oauth2Client.setCredentials({ access_token: input.accessToken });
 
-    const gmail = google.gmail({ version: 'v1', auth: this.oauth2Client });
+    const gmail = google.gmail({
+      version: 'v1',
+      auth: this.clientWith({ access_token: input.accessToken })
+    });
 
     const response = await gmail.users.watch({
       userId: 'me',
@@ -65,138 +78,35 @@ export class GmailSyncGateway implements MailSyncGatewayInterface {
   }
 
   async stopWatch(accessToken: string): Promise<void> {
-    this.oauth2Client.setCredentials({ access_token: accessToken });
 
-    const gmail = google.gmail({ version: 'v1', auth: this.oauth2Client });
+    const gmail = google.gmail({
+      version: 'v1',
+      auth: this.clientWith({ access_token: accessToken })
+    });
 
     await gmail.users.stop({ userId: 'me' });
   }
 
   async fetchChanges(input: FetchGmailChangesInput): Promise<FetchGmailChangesOutput> {
-    this.oauth2Client.setCredentials({ access_token: input.accessToken });
-
-    const gmail = google.gmail({ version: 'v1', auth: this.oauth2Client });
-
-    const response = await gmail.users.history.list({
-      userId: 'me',
-      startHistoryId: input.startHistoryId,
-      historyTypes: ['messageAdded']
+    const gmail = google.gmail({
+      version: 'v1',
+      auth: this.clientWith({ access_token: input.accessToken })
     });
+
+    const { messageIds, newHistoryId } = await addedMessages(gmail, input.startHistoryId);
 
     const messages: GmailMessage[] = [];
-    const history = response.data.history || [];
-
-    const messageIds = new Set<string>();
-    for (const record of history) {
-      if (record.messagesAdded) {
-        for (const msgAdded of record.messagesAdded) {
-          if (msgAdded.message?.id) {
-            messageIds.add(msgAdded.message.id);
-          }
-        }
-      }
-    }
-
-    for (const messageId of messageIds) {
+    for (const id of messageIds) {
       try {
-        const message = await this.fetchMessage(input.accessToken, messageId);
-        messages.push(message);
+        const { data } = await gmail.users.messages.get({ userId: 'me', id, format: 'full' });
+        messages.push(parseGmailMessage(data));
       } catch (error) {
-        console.error(`Failed to fetch message ${messageId}:`, error);
+        // Deleted before it was read. Any other failure is thrown: moving past it
+        // would lose the email, and the activity is retried from the same point.
+        if ((error as { status?: number }).status !== 404) throw error;
       }
     }
 
-    return {
-      messages,
-      newHistoryId: response.data.historyId || input.startHistoryId,
-      changesCount: messages.length
-    };
-  }
-
-  /**
-   * Recursively extracts readable text from a Gmail message payload.
-   * Priority: text/plain > text/html (stripped). Recurses into multipart parts
-   * so nested structures like multipart/mixed > multipart/alternative > text/html work.
-   */
-  private extractBody(payload: import('googleapis').gmail_v1.Schema$MessagePart | undefined): string {
-    if (!payload) return '';
-
-    // Leaf node — check for data directly on this part
-    if (!payload.parts || payload.parts.length === 0) {
-      if (!payload.body?.data) return '';
-      const raw = Buffer.from(payload.body.data, 'base64url').toString('utf-8');
-      return payload.mimeType === 'text/html' ? this.stripHtml(raw) : raw;
-    }
-
-    // Prefer text/plain at this level
-    const plainPart = payload.parts.find(p => p.mimeType === 'text/plain');
-    if (plainPart?.body?.data) {
-      return Buffer.from(plainPart.body.data, 'base64url').toString('utf-8');
-    }
-
-    // Fall back to text/html at this level
-    const htmlPart = payload.parts.find(p => p.mimeType === 'text/html');
-    if (htmlPart?.body?.data) {
-      return this.stripHtml(Buffer.from(htmlPart.body.data, 'base64url').toString('utf-8'));
-    }
-
-    // Recurse into multipart/* children (e.g. multipart/alternative inside multipart/mixed)
-    for (const part of payload.parts) {
-      const result = this.extractBody(part);
-      if (result) return result;
-    }
-
-    return '';
-  }
-
-  private stripHtml(html: string): string {
-    return html
-      .replace(/<style[^>]*>[\s\S]*?<\/style>/gi, '')
-      .replace(/<script[^>]*>[\s\S]*?<\/script>/gi, '')
-      .replace(/<[^>]+>/g, ' ')
-      .replace(/&nbsp;/g, ' ')
-      .replace(/&amp;/g, '&')
-      .replace(/&lt;/g, '<')
-      .replace(/&gt;/g, '>')
-      .replace(/&quot;/g, '"')
-      .replace(/&#39;/g, "'")
-      .replace(/\s+/g, ' ')
-      .trim();
-  }
-
-  private async fetchMessage(
-    accessToken: string,
-    messageId: string
-  ): Promise<GmailMessage> {
-    this.oauth2Client.setCredentials({ access_token: accessToken });
-
-    const gmail = google.gmail({ version: 'v1', auth: this.oauth2Client });
-
-    const response = await gmail.users.messages.get({
-      userId: 'me',
-      id: messageId,
-      format: 'full'
-    });
-
-    const message = response.data;
-
-    const headers = message.payload?.headers || [];
-    const getHeader = (name: string) =>
-      headers.find(h => h.name?.toLowerCase() === name.toLowerCase())?.value || '';
-
-    const body = this.extractBody(message.payload);
-
-    return {
-      id: message.id!,
-      threadId: message.threadId!,
-      historyId: message.historyId!,
-      internalDate: message.internalDate!,
-      from: getHeader('From'),
-      to: getHeader('To'),
-      subject: getHeader('Subject'),
-      snippet: message.snippet || '',
-      body,
-      labels: message.labelIds || []
-    };
+    return { messages, newHistoryId, changesCount: messages.length };
   }
 }

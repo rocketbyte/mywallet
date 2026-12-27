@@ -1,19 +1,9 @@
-import { WatchedSender } from '../../../temporal-workflows/src/models';
+import { isValidObjectId } from 'mongoose';
+import { WatchedSender, type Stored, type WatchedSenderInterface } from '../../../temporal-workflows/src/models';
 import { normalizeSenderEntry } from '../../../temporal-workflows/src/shared/sender-match';
-import type { WatchedSenderKind, WatchedSenderSource } from '../../../temporal-workflows/src/models';
+import type { CallerSenderSource, WatchedSenderDTO } from '../types/sender.types';
 
-export interface WatchedSenderDTO {
-  id: string;
-  value: string;
-  kind: WatchedSenderKind;
-  source: WatchedSenderSource;
-  createdAt: Date;
-}
-
-/** Caller-suppliable sources; `backfill` is reserved for the backfill script. */
-export type CallerSenderSource = Extract<WatchedSenderSource, 'manual' | 'onboarding'>;
-
-function toDTO(doc: any): WatchedSenderDTO {
+function toDTO(doc: Stored<WatchedSenderInterface>): WatchedSenderDTO {
   return {
     id: doc._id.toString(),
     value: doc.value,
@@ -47,19 +37,13 @@ export class SenderService {
     const doc = await WatchedSender.findOneAndUpdate(
       { userId, value: entry.value },
       { $setOnInsert: { userId, value: entry.value, kind: entry.kind, source } },
-      { new: true, upsert: true },
+      { returnDocument: 'after', upsert: true },
     ).lean();
     return toDTO(doc);
   }
 
   async remove(userId: string, id: string): Promise<boolean> {
-    try {
-      const result = await WatchedSender.findOneAndDelete({ _id: id, userId });
-      return result !== null;
-    } catch (error) {
-      // Malformed ids (CastError) mean the entry can't exist for this caller.
-      if ((error as { name?: string })?.name === 'CastError') return false;
-      throw error;
-    }
+    if (!isValidObjectId(id)) return false;
+    return (await WatchedSender.findOneAndDelete({ _id: id, userId })) !== null;
   }
 }

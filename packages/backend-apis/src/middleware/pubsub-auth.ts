@@ -1,7 +1,8 @@
 import type { Request, Response, NextFunction } from 'express';
 import { OAuth2Client } from 'google-auth-library';
 import { config } from '../config/environment';
-import { logger } from '../utils/logger';
+import { UnauthorizedError } from '../http/errors';
+import { describeError, logger } from '../utils/logger';
 
 const BEARER_PREFIX = 'Bearer ';
 const GOOGLE_ISSUERS = new Set(['https://accounts.google.com', 'accounts.google.com']);
@@ -21,12 +22,10 @@ function extractBearer(header?: string): string | null {
  * audience matches PUBSUB_VERIFICATION_AUDIENCE, and — when configured — that it
  * was minted by PUBSUB_SERVICE_ACCOUNT_EMAIL.
  *
- * Verification is opt-in: when no audience is configured this middleware is a
- * no-op, so local/dev (and any not-yet-configured) setup keeps working. Boot
- * logs a warning in production when it is unset (see config). The moment an
- * audience is configured, verification is enforced here.
+ * Without an audience, as in local development, nothing is checked. Production does not
+ * start without one.
  */
-export async function requirePubSubOIDC(req: Request, res: Response, next: NextFunction): Promise<void> {
+export async function requirePubSubOIDC(req: Request, _res: Response, next: NextFunction): Promise<void> {
   const audience = config.pubsub.verificationAudience;
   if (!audience) {
     return next();
@@ -35,8 +34,7 @@ export async function requirePubSubOIDC(req: Request, res: Response, next: NextF
   const token = extractBearer(req.headers.authorization);
   if (!token) {
     logger.warn('Rejected Pub/Sub webhook: missing OIDC bearer token');
-    res.status(401).json({ error: 'Unauthorized', message: 'Missing Pub/Sub OIDC token' });
-    return;
+    return next(new UnauthorizedError('Missing Pub/Sub OIDC token'));
   }
 
   try {
@@ -52,11 +50,11 @@ export async function requirePubSubOIDC(req: Request, res: Response, next: NextF
       throw new Error(`unexpected service account: ${payload.email}`);
     }
 
-    next();
   } catch (err) {
     logger.warn('Rejected Pub/Sub webhook: OIDC verification failed', {
-      message: err instanceof Error ? err.message : String(err),
+      error: describeError(err),
     });
-    res.status(401).json({ error: 'Unauthorized', message: 'Invalid Pub/Sub OIDC token' });
+    return next(new UnauthorizedError('Invalid Pub/Sub OIDC token'));
   }
+  next();
 }

@@ -102,8 +102,8 @@ export async function monthlyFinancialNoteWorkflow(
 
     log.info('Monthly note ready', { analysisId, userId: input.userId, year, month });
     return { status: 'ready', analysisId };
-  } catch (err: any) {
-    const reason = err?.message ?? 'analyze step failed';
+  } catch (err) {
+    const reason = (err as Error | undefined)?.message ?? 'analyze step failed';
     log.error('Monthly note failed — persisting failed-status row', {
       userId: input.userId,
       year,

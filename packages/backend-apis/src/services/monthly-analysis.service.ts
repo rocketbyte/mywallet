@@ -1,4 +1,11 @@
-import { MonthlyAnalysis } from '../../../temporal-workflows/src/models';
+import { MonthlyAnalysis, type Stored } from '../../../temporal-workflows/src/models';
+import type {
+  MonthlyAnalysisInputs,
+  MonthlyAnalysisInterface,
+  MonthlyAnalysisModelMeta,
+} from '../../../temporal-workflows/src/models/monthly-analysis.model';
+import { monthOf } from '../../../temporal-workflows/src/shared/calendar';
+import { today, walletSettings } from '../../../temporal-workflows/src/shared/wallet-settings';
 import { getTemporalClient } from '../config/temporal-client';
 import { TASK_QUEUES } from '../../../temporal-workflows/src/shared/constants';
 
@@ -10,15 +17,15 @@ export interface MonthlyAnalysisDTO {
   currency: string;
   /** Language the note text was written in ('en' | 'es'). */
   language: string;
-  inputs: any;
+  inputs: MonthlyAnalysisInputs;
   note: string;
-  modelMeta: any;
+  modelMeta: MonthlyAnalysisModelMeta;
   status: 'ready' | 'failed';
   failureReason?: string;
   generatedAt: string;
 }
 
-function toDTO(doc: any): MonthlyAnalysisDTO {
+function toDTO(doc: Stored<MonthlyAnalysisInterface>): MonthlyAnalysisDTO {
   return {
     id: String(doc._id),
     userId: doc.userId,
@@ -33,11 +40,6 @@ function toDTO(doc: any): MonthlyAnalysisDTO {
     failureReason: doc.failureReason,
     generatedAt: new Date(doc.generatedAt).toISOString(),
   };
-}
-
-function currentYearMonth(): { year: number; month: number } {
-  const d = new Date();
-  return { year: d.getUTCFullYear(), month: d.getUTCMonth() + 1 };
 }
 
 export class MonthlyAnalysisService {
@@ -58,7 +60,7 @@ export class MonthlyAnalysisService {
     year?: number,
     month?: number
   ): Promise<{ workflowId: string; runId: string }> {
-    const resolved = currentYearMonth();
+    const resolved = monthOf(today(await walletSettings(userId)));
     const y = year ?? resolved.year;
     const m = month ?? resolved.month;
     const client = await getTemporalClient();

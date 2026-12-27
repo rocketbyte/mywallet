@@ -48,7 +48,7 @@ export class MongoTenantProvisioner implements TenantProvisionerInterface {
           emailSyncEnabled: false,
         },
       },
-      { upsert: true, new: true, setDefaultsOnInsert: true },
+      { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true },
     );
 
     if (!tenant) throw new Error(`Tenant upsert failed for userId=${user.id}`);

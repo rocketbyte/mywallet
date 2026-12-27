@@ -7,7 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { resolveAlertPreferences, parseAlertPreferencesPatch } from '../auth.types';
+import { UpdateMeSchema, resolveAlertPreferences } from '../auth.types';
 
 test('resolveAlertPreferences defaults every key to true when unset', () => {
   assert.deepEqual(resolveAlertPreferences(undefined), {
@@ -24,15 +24,14 @@ test('resolveAlertPreferences reports only explicit false as off', () => {
   });
 });
 
-test('parseAlertPreferencesPatch accepts a partial boolean patch and drops unknown keys', () => {
-  const parsed = parseAlertPreferencesPatch({ overBudget: false, bogus: true });
-  assert.ok('patch' in parsed);
-  assert.deepEqual((parsed as any).patch, { overBudget: false });
+const patch = (alertPreferences: unknown) => UpdateMeSchema.safeParse({ alertPreferences });
+
+test('a preferences patch may be partial, and unknown keys are dropped', () => {
+  assert.deepEqual(patch({ overBudget: false, bogus: true }).data?.alertPreferences, { overBudget: false });
 });
 
-test('parseAlertPreferencesPatch rejects non-boolean values and non-objects', () => {
-  assert.ok('error' in parseAlertPreferencesPatch({ overBudget: 'no' }));
-  assert.ok('error' in parseAlertPreferencesPatch([]));
-  assert.ok('error' in parseAlertPreferencesPatch('x'));
-  assert.ok('error' in parseAlertPreferencesPatch(null));
+test('a preferences patch rejects non-boolean values and non-objects', () => {
+  for (const invalid of [{ overBudget: 'no' }, [], 'x', null]) {
+    assert.equal(patch(invalid).success, false, JSON.stringify(invalid));
+  }
 });

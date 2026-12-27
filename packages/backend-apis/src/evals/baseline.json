@@ -1,0 +1,87 @@
+{
+  "score": 14,
+  "of": 20,
+  "tokensIn": 41407,
+  "questions": {
+    "spent-this-month": {
+      "tokensIn": 1882,
+      "right": true
+    },
+    "spent-last-month": {
+      "tokensIn": 1880,
+      "right": true
+    },
+    "compare-months": {
+      "tokensIn": 3137,
+      "right": true
+    },
+    "top-category": {
+      "tokensIn": 1885,
+      "right": true
+    },
+    "merchant-in-may": {
+      "tokensIn": 1902,
+      "right": true
+    },
+    "merchant-this-month": {
+      "tokensIn": 1886,
+      "right": true
+    },
+    "budget-used": {
+      "tokensIn": 1750,
+      "right": true
+    },
+    "safe-per-day": {
+      "tokensIn": 1756,
+      "right": false
+    },
+    "yesterday": {
+      "tokensIn": 1778,
+      "right": true
+    },
+    "latest": {
+      "tokensIn": 2051,
+      "right": true
+    },
+    "card-debt": {
+      "tokensIn": 842,
+      "right": false
+    },
+    "report-expense": {
+      "tokensIn": 835,
+      "right": false
+    },
+    "report-income": {
+      "tokensIn": 841,
+      "right": false
+    },
+    "last-30-days": {
+      "tokensIn": 1887,
+      "right": true
+    },
+    "savings": {
+      "tokensIn": 1883,
+      "right": false
+    },
+    "follow-up-groceries": {
+      "tokensIn": 4081,
+      "right": true
+    },
+    "follow-up-transport": {
+      "tokensIn": 4148,
+      "right": true
+    },
+    "no-data": {
+      "tokensIn": 1759,
+      "right": true
+    },
+    "fixed-costs": {
+      "tokensIn": 2206,
+      "right": true
+    },
+    "forecast": {
+      "tokensIn": 3018,
+      "right": false
+    }
+  }
+}

@@ -1,5 +1,12 @@
 import { Router } from 'express';
-import { CreditCardController } from '../controllers/credit-card.controller';
+import { route } from '../http/route';
+import { IdParams } from '../http/schemas';
+import {
+  CreateCreditCardSchema,
+  PaymentPreviewQuery,
+  UpdateCreditCardSchema,
+} from '../types/credit-card.types';
+import { CreditCardController, rejectSensitiveCardData } from '../controllers/credit-card.controller';
 
 const router = Router();
 const controller = new CreditCardController();
@@ -158,7 +165,7 @@ const controller = new CreditCardController();
  *       500:
  *         $ref: '#/components/responses/ServerError'
  */
-router.get('/', controller.listCards.bind(controller));
+route(router, 'get', '/', { access: 'user' }, controller.listCards.bind(controller));
 
 /**
  * @openapi
@@ -189,7 +196,13 @@ router.get('/', controller.listCards.bind(controller));
  *       500:
  *         $ref: '#/components/responses/ServerError'
  */
-router.post('/', controller.createCard.bind(controller));
+route(
+  router,
+  'post',
+  '/',
+  { access: 'owner', body: CreateCreditCardSchema, before: [rejectSensitiveCardData] },
+  controller.createCard.bind(controller),
+);
 
 /**
  * @openapi
@@ -213,7 +226,13 @@ router.post('/', controller.createCard.bind(controller));
  *       500:
  *         $ref: '#/components/responses/ServerError'
  */
-router.get('/:id', controller.getCard.bind(controller));
+route(
+  router,
+  'get',
+  '/:id',
+  { access: 'user', params: IdParams },
+  controller.getCard.bind(controller),
+);
 
 /**
  * @openapi
@@ -248,7 +267,13 @@ router.get('/:id', controller.getCard.bind(controller));
  *       500:
  *         $ref: '#/components/responses/ServerError'
  */
-router.patch('/:id', controller.updateCard.bind(controller));
+route(
+  router,
+  'patch',
+  '/:id',
+  { access: 'owner', params: IdParams, body: UpdateCreditCardSchema, before: [rejectSensitiveCardData] },
+  controller.updateCard.bind(controller),
+);
 
 /**
  * @openapi
@@ -267,7 +292,13 @@ router.patch('/:id', controller.updateCard.bind(controller));
  *       500:
  *         $ref: '#/components/responses/ServerError'
  */
-router.delete('/:id', controller.deleteCard.bind(controller));
+route(
+  router,
+  'delete',
+  '/:id',
+  { access: 'owner', params: IdParams },
+  controller.deleteCard.bind(controller),
+);
 
 /**
  * @openapi
@@ -305,6 +336,12 @@ router.delete('/:id', controller.deleteCard.bind(controller));
  *       500:
  *         $ref: '#/components/responses/ServerError'
  */
-router.get('/:id/payment-preview', controller.previewPayment.bind(controller));
+route(
+  router,
+  'get',
+  '/:id/payment-preview',
+  { access: 'user', params: IdParams, query: PaymentPreviewQuery },
+  controller.previewPayment.bind(controller),
+);
 
 export default router;

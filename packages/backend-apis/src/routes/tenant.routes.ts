@@ -1,4 +1,6 @@
 import { Router } from 'express';
+import { route } from '../http/route';
+import { AddMemberSchema, MemberParams, UpdateTenantSchema } from '../types/tenant.types';
 import { TenantController } from '../controllers/tenant.controller';
 
 const router = Router();
@@ -18,7 +20,7 @@ const controller = new TenantController();
  *       500:
  *         $ref: '#/components/responses/ServerError'
  */
-router.get('/me', controller.getTenant.bind(controller));
+route(router, 'get', '/me', { access: 'user' }, controller.getTenant.bind(controller));
 
 /**
  * @openapi
@@ -34,7 +36,8 @@ router.get('/me', controller.getTenant.bind(controller));
  *             properties:
  *               name: { type: string }
  *               type: { type: string, enum: [individual, business] }
- *               currency: { type: string, example: USD }
+ *               currency: { type: string, example: USD, description: The only currency that totals add up. }
+ *               timezone: { type: string, example: America/Santo_Domingo, description: "IANA name. Days, months and schedules follow it. `timezoneIsDefault` is true until one is set." }
  *               budgetLimit: { type: number }
  *               notificationsEnabled: { type: boolean }
  *               emailSyncEnabled: { type: boolean }
@@ -43,7 +46,13 @@ router.get('/me', controller.getTenant.bind(controller));
  *       404: { $ref: '#/components/responses/NotFoundError' }
  *       500: { $ref: '#/components/responses/ServerError' }
  */
-router.patch('/me', controller.updateTenant.bind(controller));
+route(
+  router,
+  'patch',
+  '/me',
+  { access: 'owner', body: UpdateTenantSchema },
+  controller.updateTenant.bind(controller),
+);
 
 /**
  * @openapi
@@ -55,7 +64,7 @@ router.patch('/me', controller.updateTenant.bind(controller));
  *       200: { description: Members list. }
  *       500: { $ref: '#/components/responses/ServerError' }
  */
-router.get('/me/members', controller.listMembers.bind(controller));
+route(router, 'get', '/me/members', { access: 'user' }, controller.listMembers.bind(controller));
 
 /**
  * @openapi
@@ -79,7 +88,13 @@ router.get('/me/members', controller.listMembers.bind(controller));
  *       404: { description: No user with that email. }
  *       500: { $ref: '#/components/responses/ServerError' }
  */
-router.post('/me/members', controller.addMember.bind(controller));
+route(
+  router,
+  'post',
+  '/me/members',
+  { access: 'owner', body: AddMemberSchema },
+  controller.addMember.bind(controller),
+);
 
 /**
  * @openapi
@@ -99,6 +114,12 @@ router.post('/me/members', controller.addMember.bind(controller));
  *       404: { description: Member not found. }
  *       500: { $ref: '#/components/responses/ServerError' }
  */
-router.delete('/me/members/:userId', controller.removeMember.bind(controller));
+route(
+  router,
+  'delete',
+  '/me/members/:userId',
+  { access: 'owner', params: MemberParams },
+  controller.removeMember.bind(controller),
+);
 
 export default router;

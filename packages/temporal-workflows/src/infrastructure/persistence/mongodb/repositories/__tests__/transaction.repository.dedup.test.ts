@@ -114,8 +114,8 @@ test('matches same amount/currency/type within ±30 min (re-notification 18 min 
   const dup = await findRecentDuplicate(criteria({ near: nearPlus(18) }));
 
   assert.ok(dup, 'a duplicate should be found within the window');
-  assert.equal(dup!.amount, 5.75);
-  assert.equal(dup!.currency, 'USD');
+  assert.equal(dup.amount, 5.75);
+  assert.equal(dup.currency, 'USD');
 });
 
 test('matches symmetrically — existing row 25 min AFTER the new transaction', async () => {

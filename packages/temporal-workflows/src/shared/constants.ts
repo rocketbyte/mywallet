@@ -1,3 +1,5 @@
+import type { RetryPolicy } from '@temporalio/common';
+
 // Task Queue Names
 export const TASK_QUEUES = {
   EMAIL_PROCESSING: 'email-processing-queue',
@@ -20,58 +22,25 @@ export const WORKFLOW_IDS = {
 // Activity Timeouts
 export const ACTIVITY_TIMEOUTS = {
   GMAIL_FETCH: '5 minutes',
-  OPENAI_EXTRACT: '2 minutes',
   DB_OPERATION: '30 seconds'
 } as const;
 
 // Retry Policy Configurations
 export const RETRY_POLICIES = {
   GMAIL: {
-    initialInterval: '2s' as any,
+    initialInterval: '2s',
     backoffCoefficient: 2,
-    maximumInterval: '60s' as any,
+    maximumInterval: '60s',
     maximumAttempts: 5,
     nonRetryableErrorTypes: ['AuthenticationError']
   },
-  OPENAI: {
-    initialInterval: '1s' as any,
-    backoffCoefficient: 2,
-    maximumInterval: '30s' as any,
-    maximumAttempts: 3,
-    nonRetryableErrorTypes: ['InvalidRequestError', 'AuthenticationError']
-  },
   MONGODB: {
-    initialInterval: '500ms' as any,
+    initialInterval: '500ms',
     backoffCoefficient: 2,
-    maximumInterval: '10s' as any,
+    maximumInterval: '10s',
     maximumAttempts: 5
   }
-};
-
-// Transaction Categories
-export const TRANSACTION_CATEGORIES = [
-  'Food',
-  'Transport',
-  'Shopping',
-  'Bills',
-  'Entertainment',
-  'Healthcare',
-  'Travel',
-  'Education',
-  'Personal',
-  'Other'
-] as const;
-
-export type TransactionCategory = typeof TRANSACTION_CATEGORIES[number];
-
-// Confidence Threshold
-export const CONFIDENCE_THRESHOLD = 0.7;
-
-// Rate Limiting
-export const RATE_LIMITS = {
-  MAX_CONCURRENT_ACTIVITIES: 5,
-  EMAIL_PROCESSING_DELAY_MS: 100
-} as const;
+} satisfies Record<string, RetryPolicy>;
 
 // ==================== Gmail Sync Constants ====================
 
@@ -115,19 +84,19 @@ export const TOKEN_REFRESH_CONFIG = {
 // Retry Policies for Gmail Sync
 export const GMAIL_SYNC_RETRY_POLICIES = {
   GMAIL_API: {
-    initialInterval: '2s' as any,
+    initialInterval: '2s',
     backoffCoefficient: 2,
-    maximumInterval: '60s' as any,
+    maximumInterval: '60s',
     maximumAttempts: 5,
     nonRetryableErrorTypes: ['InvalidGrantError', 'AuthenticationError']
   },
   DB_OPERATION: {
-    initialInterval: '500ms' as any,
+    initialInterval: '500ms',
     backoffCoefficient: 2,
-    maximumInterval: '10s' as any,
+    maximumInterval: '10s',
     maximumAttempts: 5
   }
-};
+} satisfies Record<string, RetryPolicy>;
 
 // Gmail Watch Configuration
 export const GMAIL_WATCH_CONFIG = {
@@ -164,12 +133,12 @@ export const ANALYSIS_PRIOR_SUMMARIES = 7;
 // Retry policy for the analysis workflow. Mirrors PIPELINE_RETRY_POLICY but
 // is its own constant so it can diverge later.
 export const ANALYSIS_RETRY_POLICY = {
-  initialInterval: '5s' as any,
+  initialInterval: '5s',
   backoffCoefficient: 2,
-  maximumInterval: '60s' as any,
+  maximumInterval: '60s',
   maximumAttempts: 3,
   nonRetryableErrorTypes: ['PipelineStepNotFoundError', 'PipelineStepInactiveError']
-};
+} satisfies RetryPolicy;
 
 // Deduplication: skip storage when a transaction with the same userId,
 // transactionType, currency, and exact amount was stored within ±this many
@@ -191,12 +160,12 @@ export const PIPELINE_ACTIVITY_TIMEOUTS = {
 export const PIPELINE_HEARTBEAT_TIMEOUT = '2 minutes';
 
 export const PIPELINE_RETRY_POLICY = {
-  initialInterval: '5s' as any,
+  initialInterval: '5s',
   backoffCoefficient: 2,
-  maximumInterval: '60s' as any,
+  maximumInterval: '60s',
   maximumAttempts: 3,
   nonRetryableErrorTypes: ['PipelineStepNotFoundError', 'PipelineStepInactiveError', 'AuthenticationError']
-};
+} satisfies RetryPolicy;
 
 // Minimum confidence for the classify step to proceed to extraction
 export const CLASSIFICATION_CONFIDENCE_THRESHOLD = 0.7;
@@ -236,11 +205,11 @@ export const RECURRING_ACTIVITY_TIMEOUTS = {
 } as const;
 
 export const RECURRING_RETRY_POLICY = {
-  initialInterval: '1s' as any,
+  initialInterval: '1s',
   backoffCoefficient: 2,
-  maximumInterval: '30s' as any,
+  maximumInterval: '30s',
   maximumAttempts: 10,
-};
+} satisfies RetryPolicy;
 
 // ==================== Signal Names ====================
 

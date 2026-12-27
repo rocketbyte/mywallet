@@ -1,7 +1,9 @@
 import { Router } from 'express';
+import { route } from '../http/route';
+import { CallbackParams, CallbackQuery, ConnectSchema } from '../types/auth.types';
 import { AuthController } from '../controllers/auth.controller';
 import { emailProviders } from '../providers';
-import { publicEndpointLimiter } from '../middleware/rate-limit';
+import { PUBLIC_LIMIT, limitPerMinute } from '../middleware/rate-limit';
 
 const router = Router();
 const controller = new AuthController(emailProviders);
@@ -56,7 +58,13 @@ const controller = new AuthController(emailProviders);
  *       500:
  *         $ref: '#/components/responses/ServerError'
  */
-router.post('/connect', (req, res) => controller.connect(req, res));
+route(
+  router,
+  'post',
+  '/connect',
+  { access: 'owner', body: ConnectSchema },
+  controller.connect.bind(controller),
+);
 
 /**
  * @openapi
@@ -88,6 +96,17 @@ router.post('/connect', (req, res) => controller.connect(req, res));
  *       400: { description: Missing code or unknown provider }
  *       500: { description: Token exchange failed }
  */
-router.get('/:provider/callback', publicEndpointLimiter, (req, res) => controller.handleCallback(req, res));
+route(
+  router,
+  'get',
+  '/:provider/callback',
+  {
+    access: 'public',
+    before: [limitPerMinute(PUBLIC_LIMIT)],
+    params: CallbackParams,
+    query: CallbackQuery,
+  },
+  controller.handleCallback.bind(controller),
+);
 
 export default router;

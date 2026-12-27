@@ -1,6 +1,8 @@
 import { Router } from 'express';
+import { route } from '../http/route';
+import { ChatRequestSchema } from '../types/chat.types';
 import { ChatController } from '../controllers/chat.controller';
-import { chatLimiter } from '../middleware/rate-limit';
+import { CHAT_LIMIT, limitPerMinute } from '../middleware/rate-limit';
 
 const router = Router();
 const controller = new ChatController();
@@ -12,14 +14,16 @@ const controller = new ChatController();
  *     summary: Stream a chat reply from Mintly
  *     description: |
  *       Sends a user message to the Mintly chat agent and streams the
- *       reply as Server-Sent Events. The agent decides at runtime which
- *       database queries to issue (tool calls); only the relevant rows
- *       are fed back into the model, keeping context small.
+ *       reply as Server-Sent Events. The agent looks up the user's data with
+ *       read-only tools. It never writes: when the user reports an expense or
+ *       income it sends a draft, and the client saves it with
+ *       `POST /transactions` once the user confirms.
  *
  *       **Event types** (one JSON payload per `data:` frame):
  *       - `delta` — text chunk to append to the streaming bubble.
  *       - `tool_call` — model invoked a tool; UI may show "looking up…".
  *       - `tool_result` — server executed the tool and returned data.
+ *       - `proposal` — a `transaction` draft that `POST /transactions` accepts as it is.
  *       - `done` — model finished; close the stream.
  *       - `error` — fatal failure; close the stream.
  *     tags: [Chat]
@@ -38,7 +42,7 @@ const controller = new ChatController();
  *                 description: The user's latest turn.
  *               history:
  *                 type: array
- *                 description: Recent conversation turns (server trims to the last 12).
+ *                 description: Recent conversation turns (the server keeps the last 12, up to 1,500 tokens).
  *                 items:
  *                   type: object
  *                   properties:
@@ -54,9 +58,19 @@ const controller = new ChatController();
  *         $ref: '#/components/responses/ValidationError'
  *       401:
  *         $ref: '#/components/responses/UnauthorizedError'
+ *       429:
+ *         description: |
+ *           `AI_DAILY_LIMIT` — the tenant used its tokens of the day; `resetsAt` says
+ *           when it can continue. `TooManyRequests` — too many messages in a minute.
  *       500:
  *         $ref: '#/components/responses/ServerError'
  */
-router.post('/', chatLimiter, (req, res) => controller.stream(req, res));
+route(
+  router,
+  'post',
+  '/',
+  { access: 'owner', before: [limitPerMinute(CHAT_LIMIT)], body: ChatRequestSchema },
+  controller.stream.bind(controller),
+);
 
 export default router;

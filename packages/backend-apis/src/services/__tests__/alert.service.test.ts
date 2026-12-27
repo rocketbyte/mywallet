@@ -43,11 +43,11 @@ test('markRead sets read + readAt on first transition, and is idempotent', async
   assert.equal(first?.read, true);
   assert.ok(first?.readAt, 'readAt is set on first read');
 
-  const firstReadAt = first!.readAt!;
+  const firstReadAt = first.readAt;
   // Re-marking returns 200-equivalent (a DTO) without advancing readAt.
   const second = await service.markRead(USER, created.id);
   assert.equal(second?.read, true);
-  assert.equal(new Date(second!.readAt!).getTime(), new Date(firstReadAt).getTime());
+  assert.equal(new Date(second.readAt!).getTime(), new Date(firstReadAt).getTime());
 });
 
 test('markRead does not touch another tenant\'s alert', async () => {

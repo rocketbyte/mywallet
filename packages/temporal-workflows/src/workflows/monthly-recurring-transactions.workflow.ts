@@ -2,7 +2,8 @@
  * Recurring Transactions Workflows
  *
  * A single global Temporal Schedule (daily, cron `0 0 * * *`) starts the
- * dispatcher. Each day it copies the previous month's recurrent transactions
+ * dispatcher. It passes calendar days, which each tenant's activity reads in that
+ * tenant's own timezone. Each day it copies the previous month's recurrent transactions
  * whose day-of-month matches today (on the month's last day, later source days
  * 29/30/31 collapse onto it). It fans out one fire-and-forget child workflow per
  * tenant, paging over tenants and bounding its own history with continueAsNew.
@@ -25,7 +26,13 @@ import {
   RECURRING_ACTIVITY_TIMEOUTS,
   RECURRING_RETRY_POLICY,
 } from '../shared/constants';
-import { yearMonthKey, recurringSourceWindow } from '../shared/recurring';
+import { dayOf, type Day } from '../shared/calendar';
+import {
+  inCalendarDays,
+  recurringSourceDays,
+  type OlderUserRecurringInput,
+  type UserRecurringInput,
+} from '../shared/recurring';
 
 const { listUsersWithRecurringTransactions } = proxyActivities<RecurringActivities>({
   startToCloseTimeout: RECURRING_ACTIVITY_TIMEOUTS.LIST_USERS,
@@ -38,72 +45,12 @@ const { copyRecurringTransactionsForUserPage } = proxyActivities<RecurringActivi
 });
 
 export interface MonthlyRecurringWorkflowInput {
-  /** Target (current) month, 1-based. Resolved from workflow time on first run. */
-  targetYear?: number;
-  targetMonth?: number;
-  /** Day-of-month of this run, used in the per-day child workflow id. */
-  targetDay?: number;
-  /** ISO bounds of the matched source-day slice of the previous month. */
-  sourceStart?: string;
-  sourceEnd?: string;
-  targetYearMonth?: string;
+  /** The timezone of the schedule: it decides which day this run is for. */
+  timezone?: string;
+  /** The day of the run, carried across continueAsNew iterations. */
+  targetDay?: Day;
   /** Dispatcher cursor across continueAsNew iterations. */
   userCursor?: string | null;
-}
-
-interface UserRecurringWorkflowInput {
-  userId: string;
-  targetYear: number;
-  targetMonth0: number;
-  targetYearMonth: string;
-  sourceStart: string;
-  sourceEnd: string;
-}
-
-interface ResolvedWindow {
-  targetYear: number;
-  targetMonth0: number;
-  targetDay: number;
-  targetYearMonth: string;
-  sourceStart: string;
-  sourceEnd: string;
-}
-
-/**
- * Resolve this run's target day and the matched source-day slice of the previous
- * month, carried unchanged across continueAsNew iterations. Returns `null` when
- * today has no corresponding previous-month day (so there is nothing to copy).
- */
-function resolveWindow(input: MonthlyRecurringWorkflowInput): ResolvedWindow | null {
-  if (
-    input.targetYear &&
-    input.targetMonth &&
-    input.targetDay &&
-    input.sourceStart &&
-    input.sourceEnd &&
-    input.targetYearMonth
-  ) {
-    return {
-      targetYear: input.targetYear,
-      targetMonth0: input.targetMonth - 1,
-      targetDay: input.targetDay,
-      targetYearMonth: input.targetYearMonth,
-      sourceStart: input.sourceStart,
-      sourceEnd: input.sourceEnd,
-    };
-  }
-  // Date is deterministic inside the Temporal workflow sandbox.
-  const now = new Date();
-  const window = recurringSourceWindow(now);
-  if (!window) return null;
-  return {
-    targetYear: now.getFullYear(),
-    targetMonth0: now.getMonth(),
-    targetDay: now.getDate(),
-    targetYearMonth: yearMonthKey(now),
-    sourceStart: window.sourceStart.toISOString(),
-    sourceEnd: window.sourceEnd.toISOString(),
-  };
 }
 
 /**
@@ -115,68 +62,50 @@ function resolveWindow(input: MonthlyRecurringWorkflowInput): ResolvedWindow | n
 export async function monthlyRecurringTransactionsWorkflow(
   input: MonthlyRecurringWorkflowInput = {},
 ): Promise<void> {
-  const w = resolveWindow(input);
-  if (!w) {
+  // Date is deterministic inside the Temporal workflow sandbox.
+  const targetDay = isDay(input.targetDay) ? input.targetDay : dayOf(new Date(), input.timezone ?? 'UTC');
+  const sourceDays = recurringSourceDays(targetDay);
+  if (!sourceDays) {
     log.info('Recurring dispatcher: no source day to copy today');
     return;
   }
   const cursor = input.userCursor ?? null;
 
   const { userIds, nextCursor } = await listUsersWithRecurringTransactions({
-    sourceStart: w.sourceStart,
-    sourceEnd: w.sourceEnd,
+    sourceDays,
     afterUserId: cursor,
     limit: RECURRING_CONFIG.USER_PAGE_SIZE,
   });
 
   log.info('Recurring dispatcher page', {
-    targetYearMonth: w.targetYearMonth,
+    targetDay,
     cursor,
     users: userIds.length,
   });
-
-  const dayStamp = `${w.targetYearMonth}-${String(w.targetDay).padStart(2, '0')}`;
 
   for (const userId of userIds) {
     try {
       // Deterministic per-day child id → a duplicate fire / replay does not
       // double-start this tenant's run, while different days each get their own.
       await startChild(userMonthlyRecurringTransactionsWorkflow, {
-        workflowId: `recurring-user-${userId}-${dayStamp}`,
+        workflowId: `recurring-user-${userId}-${targetDay}`,
         taskQueue: TASK_QUEUES.RECURRING,
         parentClosePolicy: ParentClosePolicy.ABANDON,
-        args: [
-          {
-            userId,
-            targetYear: w.targetYear,
-            targetMonth0: w.targetMonth0,
-            targetYearMonth: w.targetYearMonth,
-            sourceStart: w.sourceStart,
-            sourceEnd: w.sourceEnd,
-          },
-        ],
+        args: [{ userId, targetDay, sourceDays }],
       });
-    } catch (err: any) {
+    } catch (err) {
       // Already-started for this tenant+month is the idempotent happy path.
-      if (!String(err?.name ?? err).includes('AlreadyStarted')) throw err;
+      if (!String((err as Error | undefined)?.name ?? err).includes('AlreadyStarted')) throw err;
     }
   }
 
   if (!nextCursor) {
-    log.info('Recurring dispatcher complete', { targetYearMonth: w.targetYearMonth });
+    log.info('Recurring dispatcher complete', { targetDay });
     return;
   }
 
   // Bound history: hand the cursor to a fresh execution.
-  await continueAsNew<typeof monthlyRecurringTransactionsWorkflow>({
-    targetYear: w.targetYear,
-    targetMonth: w.targetMonth0 + 1,
-    targetDay: w.targetDay,
-    sourceStart: w.sourceStart,
-    sourceEnd: w.sourceEnd,
-    targetYearMonth: w.targetYearMonth,
-    userCursor: nextCursor,
-  });
+  await continueAsNew<typeof monthlyRecurringTransactionsWorkflow>({ targetDay, userCursor: nextCursor });
 }
 
 /**
@@ -184,26 +113,22 @@ export async function monthlyRecurringTransactionsWorkflow(
  * each page idempotently. continueAsNew guards against an unusually large series.
  */
 export async function userMonthlyRecurringTransactionsWorkflow(
-  input: UserRecurringWorkflowInput,
+  request: UserRecurringInput | OlderUserRecurringInput,
   afterId: string | null = null,
 ): Promise<void> {
+  const input = 'sourceDays' in request ? request : inCalendarDays(request);
   let cursor = afterId;
-  let pages = 0;
 
   while (true) {
     const res = await copyRecurringTransactionsForUserPage({
       userId: input.userId,
-      sourceStart: input.sourceStart,
-      sourceEnd: input.sourceEnd,
-      targetYear: input.targetYear,
-      targetMonth0: input.targetMonth0,
-      targetYearMonth: input.targetYearMonth,
+      targetDay: input.targetDay,
+      sourceDays: input.sourceDays,
       afterId: cursor,
       limit: RECURRING_CONFIG.ROW_PAGE_SIZE,
     });
 
     cursor = res.nextCursor;
-    pages += 1;
     if (!cursor) return;
 
     // A pathologically large per-user series: reset history and continue.
@@ -211,4 +136,9 @@ export async function userMonthlyRecurringTransactionsWorkflow(
       await continueAsNew<typeof userMonthlyRecurringTransactionsWorkflow>(input, cursor);
     }
   }
+}
+
+/** An older version of this workflow carried a day of the month in the same field. */
+function isDay(value: unknown): value is Day {
+  return typeof value === 'string';
 }

@@ -7,10 +7,30 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { computeSpendingPace } from '../transaction.service';
+import { computeSpendingPace as compute } from '../spending.service';
 
 // Anchor on a 30-day month, day 10, so daysInMonth=30, daysElapsed=10.
-const NOW = new Date(2026, 8, 10); // September 10 (Sep has 30 days)
+const NOW = '2026-09-10';
+
+/** A tenant without income, card costs or past months. */
+function computeSpendingPace(input: {
+  variableExpenses: number;
+  debits: number;
+  budgetLimit: number;
+  fixedExpenses: number;
+  now: string;
+}) {
+  return compute({
+    today: input.now,
+    income: 0,
+    expenses: input.debits,
+    variable: input.variableExpenses,
+    cardCosts: 0,
+    totalBudget: input.budgetLimit,
+    fixedCommitment: input.fixedExpenses,
+    usualRate: null,
+  });
+}
 
 test('daily average and projection use month progress', () => {
   const pace = computeSpendingPace({ variableExpenses: 300, debits: 300, budgetLimit: 1500, fixedExpenses: 0, now: NOW });
@@ -93,7 +113,7 @@ test('safeToSpend: remaining this month and per remaining day (today included)',
 });
 
 test('safeToSpendPerDay equals the flat target on day 1 with nothing spent', () => {
-  const day1 = new Date(2026, 8, 1); // Sept 1
+  const day1 = '2026-09-01';
   const pace = computeSpendingPace({ variableExpenses: 0, debits: 0, budgetLimit: 1500, fixedExpenses: 600, now: day1 });
   assert.equal(pace.safeToSpendPerDay, 30); // variableBudget 900 / 30 days
   assert.equal(pace.expectedDailyAverage, 30);
@@ -136,7 +156,7 @@ test('reservedForFixed is 0 when all fixed has already posted', () => {
 test('FULL CARD scenario — every "Spent this period" figure reconciles', () => {
   // Mirrors the dashboard card: day 7 of a 30-day month (23d left), big budget,
   // overspending. variable spend 31,535 -> daily avg exactly 4,505.
-  const now = new Date(2026, 5, 7); // June 7
+  const now = '2026-06-07';
   const pace = computeSpendingPace({
     variableExpenses: 31535,
     debits: 124447,

@@ -1,4 +1,7 @@
 import { Router } from 'express';
+import { route } from '../http/route';
+import { IdParams } from '../http/schemas';
+import { UpdateBudgetSchema, UpsertBudgetSchema } from '../types/budget.types';
 import { BudgetController } from '../controllers/budget.controller';
 
 const router = Router();
@@ -29,7 +32,7 @@ const controller = new BudgetController();
  *       500:
  *         $ref: '#/components/responses/ServerError'
  */
-router.get('/current', controller.getCurrentBudget.bind(controller));
+route(router, 'get', '/current', { access: 'user' }, controller.getCurrentBudget.bind(controller));
 
 /**
  * @openapi
@@ -69,7 +72,13 @@ router.get('/current', controller.getCurrentBudget.bind(controller));
  *       500:
  *         $ref: '#/components/responses/ServerError'
  */
-router.post('/', controller.upsertBudget.bind(controller));
+route(
+  router,
+  'post',
+  '/',
+  { access: 'owner', body: UpsertBudgetSchema },
+  controller.upsertBudget.bind(controller),
+);
 
 /**
  * @openapi
@@ -91,6 +100,12 @@ router.post('/', controller.upsertBudget.bind(controller));
  *       500:
  *         $ref: '#/components/responses/ServerError'
  */
-router.patch('/:id', controller.updateBudget.bind(controller));
+route(
+  router,
+  'patch',
+  '/:id',
+  { access: 'owner', params: IdParams, body: UpdateBudgetSchema },
+  controller.updateBudget.bind(controller),
+);
 
 export default router;
