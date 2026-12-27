@@ -4,6 +4,7 @@ import { normalizeMerchant } from '../../../temporal-workflows/src/shared/normal
 import { SUPPORTED_TRANSACTION_CATEGORIES } from '../../../temporal-workflows/src/shared/categories';
 import { findInheritedFixedExpense } from '../../../temporal-workflows/src/shared/fixed-expense';
 import { evaluateBudgetAlert } from '../../../temporal-workflows/src/shared/budget-alert';
+import { monthRange, round2 } from '../../../temporal-workflows/src/shared/money';
 import { fixedExpenseWindowStart, utcDayRange } from '../utils/date.utils';
 import { escapeRegex } from '../utils/request.utils';
 import type {
@@ -253,13 +254,18 @@ export class TransactionService {
       if (resultingType === 'credit') throw new FixedExpenseOnIncomeError();
     }
 
+    // Income is never a fixed expense, so flipping a row to income drops the mark.
+    // Only this row: its siblings are still expenses.
+    if (transactionType === 'credit') updates.isFixedExpense = false;
+
     const doc = await Transaction.findOneAndUpdate({ _id: id, userId }, { $set: updates }, { new: true }).lean();
     if (!doc) return null;
 
     // A fixed expense is recurring, so the flag applies to the whole group: every
     // transaction of this user sharing the (category, amount, merchant) signature
     // is marked/unmarked together. Idempotent and tenant-scoped by construction.
-    if (input.isFixedExpense !== undefined) {
+    // An income row is outside that group, so it must not unmark the expenses.
+    if (input.isFixedExpense !== undefined && doc.transactionType !== 'credit') {
       await this.propagateFixedExpense(userId, doc, input.isFixedExpense);
     }
     return toDTO(doc);
@@ -378,25 +384,38 @@ export class TransactionService {
   }
 
   /**
-   * Spending pace for the period: variable daily average, projected month-end
-   * spend, and a status colour vs the variable budget. `budgetLimit` is the
-   * caller's current monthly budget (0 when none), passed in so this service
-   * does not depend on the budget service.
+   * Spending pace: variable daily average, projected month-end spend, and a
+   * status colour vs the variable budget. Always measures the current calendar
+   * month, because it compares against a monthly budget and the days elapsed in
+   * this month. `budgetLimit` is the caller's current monthly budget (0 when
+   * none), passed in so this service does not depend on the budget service.
    */
-  async getSpendingPace(
-    userId: string,
-    filters: BalanceFilters,
-    budgetLimit: number,
-  ): Promise<SpendingPaceDTO> {
-    const balance = await this.getBalance(userId, filters);
+  async getSpendingPace(userId: string, budgetLimit: number): Promise<SpendingPaceDTO> {
+    const now = new Date();
+    const [row] = await Transaction.aggregate<{ debits: number; variable: number }>([
+      {
+        $match: {
+          userId,
+          transactionType: 'debit',
+          transactionDate: monthRange(now.getFullYear(), now.getMonth() + 1),
+        },
+      },
+      {
+        $group: {
+          _id: null,
+          debits: { $sum: '$amount' },
+          variable: { $sum: { $cond: [{ $eq: ['$isFixedExpense', true] }, 0, '$amount'] } },
+        },
+      },
+    ]);
     // Reuse the existing recurring fixed-expense total — no separate query type.
     const fixedExpenses = await this.computeFixedExpensesTotal(userId);
     return computeSpendingPace({
-      variableExpenses: balance.variableExpenses,
-      debits: balance.debits,
+      variableExpenses: round2(row?.variable ?? 0),
+      debits: round2(row?.debits ?? 0),
       budgetLimit,
       fixedExpenses,
-      now: new Date(),
+      now,
     });
   }
 
@@ -430,10 +449,6 @@ export class TransactionService {
 
     return row?.total ?? 0;
   }
-}
-
-function round2(n: number): number {
-  return Math.round(n * 100) / 100;
 }
 
 /**

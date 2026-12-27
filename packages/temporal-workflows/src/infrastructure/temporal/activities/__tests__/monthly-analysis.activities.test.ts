@@ -187,6 +187,18 @@ test('aggregateMonthlyContext builds budget snapshot and loads the prior-month n
   assert.equal(ctx.priorMonthNote, 'April was tight on dining.');
 });
 
+test('aggregateMonthlyContext carries an earlier budget forward', async () => {
+  const userId = await seedTenant();
+  await Budget.create({ userId, year: 2026, month: 4, categories: [], totalBudget: 1500 });
+  await Transaction.create({ userId, emailId: 'e1', transactionDate: dayUTC('2026-05-05'), merchant: 'M1', amount: 900, currency: 'USD', category: 'Food', transactionType: 'debit', processedAt: new Date() });
+
+  const { aggregateMonthlyContext } = createMonthlyAnalysisActivities(buildContainer());
+  const ctx = await aggregateMonthlyContext({ userId, year: 2026, month: 5 });
+
+  assert.equal(ctx.budgetSnapshot!.totalBudget, 1500);
+  assert.equal(ctx.budgetSnapshot!.percentUsed, 60);
+});
+
 test('aggregateMonthlyContext sourceHash is stable for equal inputs and detects an existing row', async () => {
   const userId = await seedTenant();
   await seedDailySummary(userId, '2026-05-01', 'day-1');

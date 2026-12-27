@@ -1,3 +1,5 @@
+import type { BalanceBasis } from '../../../temporal-workflows/src/shared/money';
+
 export interface BudgetCategoryDTO {
   category: string;
   /** Null when budget values are hidden from the requesting member. */
@@ -22,10 +24,12 @@ export interface BudgetDTO {
   totalBudget: number | null;
   totalSpent: number;
   /**
-   * Remaining plan = totalBudget − totalSpent. May be negative when overspent.
-   * Null when budget values are hidden (it would reveal the budget).
+   * Money left = max(month's income, totalBudget) − totalSpent. May be negative
+   * when overspent. Null when budget values are hidden (it would reveal them).
    */
   balance: number | null;
+  /** Which figure `balance` starts from; null when budget values are hidden. */
+  balanceBasis: BalanceBasis | null;
   /** @deprecated Alias of totalBudget kept for back-compat. */
   limitAmount: number | null;
   /** When true, the cap and category limits are locked from edits in the UI. */

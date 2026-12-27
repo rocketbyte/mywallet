@@ -60,9 +60,11 @@ export class MonthlyFinancialAnalyzer
     // prompt is allowed to use for any "exceeded/on-track" statement.
     const snap = context.budgetSnapshot;
     const hasBudget = snap !== null && snap.totalBudget > 0;
-    const remainingBudget = hasBudget ? round2(snap!.totalBudget - context.totals.expenses) : 0;
-    const overBudget = hasBudget && context.totals.expenses > snap!.totalBudget;
-    const percentUsed = hasBudget ? round2((context.totals.expenses / snap!.totalBudget) * 100) : 0;
+    // Spending comes from the snapshot, which matches the budget screen.
+    const spent = hasBudget ? snap!.totalSpent : 0;
+    const remainingBudget = hasBudget ? round2(snap!.totalBudget - spent) : 0;
+    const overBudget = hasBudget && spent > snap!.totalBudget;
+    const percentUsed = hasBudget ? snap!.percentUsed : 0;
     const budgetStatus = !hasBudget
       ? 'no_budget'
       : overBudget
@@ -91,7 +93,7 @@ export class MonthlyFinancialAnalyzer
       // Pre-computed verdict — the model only narrates these.
       has_budget: String(hasBudget),
       budget_total: hasBudget ? String(snap!.totalBudget) : '',
-      budget_spent: hasBudget ? String(context.totals.expenses) : '',
+      budget_spent: hasBudget ? String(spent) : '',
       budget_remaining: hasBudget ? String(remainingBudget) : '',
       budget_percent_used: hasBudget ? String(percentUsed) : '',
       over_budget: String(overBudget),

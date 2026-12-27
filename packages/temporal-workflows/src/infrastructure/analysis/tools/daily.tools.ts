@@ -6,7 +6,7 @@
  * and returns bounded result sets so a chatty model cannot blow the prompt up.
  */
 import { Transaction } from '../../../models/transaction.model';
-import { Budget } from '../../../models/budget.model';
+import { monthBudgetFigures } from '../../../shared/budget-limit';
 import { TransactionAnalysis } from '../../../models/transaction-analysis.model';
 import { AnalysisToolInterface } from '../../../application/interfaces/analysis/financial-analyzer.interface';
 import { ANALYSIS_PRIOR_SUMMARIES } from '../../../shared/constants';
@@ -137,17 +137,7 @@ export function createDailyAnalysisTools(): AnalysisToolInterface[] {
         if (!Number.isInteger(year) || !Number.isInteger(month) || month < 1 || month > 12) {
           return { error: 'year and month (1-12) are required' };
         }
-        const budget = await Budget.findOne({ userId: scope.userId, year, month })
-          .select({ totalBudget: 1, totalSpent: 1 })
-          .lean();
-        if (!budget) return null;
-        const totalBudget = Number(budget.totalBudget ?? 0);
-        const totalSpent = Number(budget.totalSpent ?? 0);
-        return {
-          totalBudget,
-          totalSpent,
-          percentUsed: totalBudget > 0 ? Math.round((totalSpent / totalBudget) * 10000) / 100 : 0,
-        };
+        return monthBudgetFigures(scope.userId, year, month);
       },
     },
   ];

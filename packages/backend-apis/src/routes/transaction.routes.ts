@@ -195,20 +195,14 @@ router.get('/fixed-expenses', controller.getFixedExpensesSummary.bind(controller
  * @openapi
  * /transactions/spending-pace:
  *   get:
- *     summary: Spending pace (projected spend + status) for a period
+ *     summary: Spending pace (projected spend + status) for the current month
  *     description: |
- *       Backend-computed spending pace over an optional date range: the variable
- *       (non-fixed) daily average, the projected month-end spend, the variable
- *       budget, and a status (`under` | `near` | `over` | `none`) that drives the
- *       dashboard's daily-average colour. Honors `startDate`/`endDate`.
+ *       Backend-computed spending pace: the variable (non-fixed) daily average,
+ *       the projected month-end spend, the variable budget, and a status
+ *       (`under` | `near` | `over` | `none`) that drives the dashboard's
+ *       daily-average colour. Always measures the current calendar month;
+ *       `startDate`/`endDate` are ignored.
  *     tags: [Transactions]
- *     parameters:
- *       - in: query
- *         name: startDate
- *         schema: { type: string, format: date }
- *       - in: query
- *         name: endDate
- *         schema: { type: string, format: date }
  *     responses:
  *       200:
  *         description: Spending pace.

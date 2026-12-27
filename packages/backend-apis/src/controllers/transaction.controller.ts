@@ -145,14 +145,7 @@ export class TransactionController {
     try {
       const userId = getDataOwnerId(req);
       const budget = await this.budgetService.getCurrent(userId);
-      const pace = await this.service.getSpendingPace(
-        userId,
-        {
-          startDate: scalarParam(req.query.startDate),
-          endDate: scalarParam(req.query.endDate),
-        },
-        budget?.totalBudget ?? 0,
-      );
+      const pace = await this.service.getSpendingPace(userId, budget?.totalBudget ?? 0);
       // Members of a wallet that hides budget values get the pace status
       // and spend-derived figures, but every budget-derived number is
       // nulled — any of them would let the budget be back-derived.

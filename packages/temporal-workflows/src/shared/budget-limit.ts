@@ -1,5 +1,6 @@
 import { Budget, BudgetInterface } from '../models/budget.model';
 import { Transaction } from '../models/transaction.model';
+import { monthRange, monthTotals, round2 } from './money';
 
 /**
  * Resolves the **effective** budget row for `(userId, year, month)` using the
@@ -58,18 +59,44 @@ export async function monthToDateCategorySpend(
   category: string,
   date: Date,
 ): Promise<number> {
-  const start = new Date(date.getFullYear(), date.getMonth(), 1, 0, 0, 0, 0);
-  const end = new Date(date.getFullYear(), date.getMonth() + 1, 0, 23, 59, 59, 999);
   const rows = await Transaction.aggregate<{ _id: null; total: number }>([
     {
       $match: {
         userId,
         category,
         transactionType: 'debit',
-        transactionDate: { $gte: start, $lte: end },
+        transactionDate: monthRange(date.getFullYear(), date.getMonth() + 1),
       },
     },
     { $group: { _id: null, total: { $sum: '$amount' } } },
   ]);
   return rows[0]?.total ?? 0;
+}
+
+/** The budget cap of a stored row; rows without one add up their categories. */
+export function budgetTotal(budget: Pick<BudgetInterface, 'totalBudget' | 'categories'>): number {
+  return round2(
+    budget.totalBudget ??
+      (budget.categories ?? []).reduce((sum, c) => sum + (c.budgetAmount ?? 0), 0),
+  );
+}
+
+/**
+ * The month's budget as the budget screen shows it: the effective (possibly
+ * carried-forward) cap against spending computed from the transactions.
+ */
+export async function monthBudgetFigures(
+  userId: string,
+  year: number,
+  month: number,
+): Promise<{ totalBudget: number; totalSpent: number; percentUsed: number } | null> {
+  const budget = await resolveEffectiveBudget(userId, year, month);
+  if (!budget) return null;
+  const totalBudget = budgetTotal(budget);
+  const { expenses } = await monthTotals(userId, year, month);
+  return {
+    totalBudget,
+    totalSpent: expenses,
+    percentUsed: totalBudget > 0 ? round2((expenses / totalBudget) * 100) : 0,
+  };
 }

@@ -104,7 +104,7 @@ export const CHAT_TOOLS: OpenAI.Chat.Completions.ChatCompletionTool[] = [
     type: 'function',
     function: {
       name: 'get_budget',
-      description: 'Returns the user\'s current monthly budget limit and the amount spent so far this month.',
+      description: 'Returns the user\'s current monthly budget limit (monthlyLimit), the amount spent so far this month, and the money left (remaining), which starts from this month\'s income when that is higher than the limit (balanceBasis). Null values mean no budget is set.',
       parameters: { type: 'object', additionalProperties: false, properties: {} },
     },
   },
