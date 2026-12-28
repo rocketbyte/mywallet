@@ -1,0 +1,10 @@
+{
+  "crossRepo": [
+    {
+      "repo": "../mintly-app",
+      "name": "mintly-app",
+      "changeId": "add-pace-variance-percent",
+      "role": "producer"
+    }
+  ]
+}

@@ -1,0 +1,10 @@
+{
+  "crossRepo": [
+    {
+      "repo": "../mintly-app",
+      "name": "mintly-app",
+      "changeId": "normalize-transaction-merchant-text",
+      "role": "consumer"
+    }
+  ]
+}
