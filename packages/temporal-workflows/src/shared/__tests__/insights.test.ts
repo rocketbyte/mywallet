@@ -13,6 +13,7 @@ import {
   comparisonDays,
   isUnusual,
   paceStatus,
+  paidFixedCharges,
   projectedExpenses,
   recurringCharge,
   reservedForFixed,
@@ -124,4 +125,15 @@ test('card use counts a credit balance as nothing owed', () => {
   assert.equal(cardUsePct(25_000, 100_000), 25);
   assert.equal(cardUsePct(-500, 100_000), 0);
   assert.equal(cardUsePct(0, 0), null);
+});
+
+test('a fixed charge is paid once: by amount, or by merchant with a close or fixed amount', () => {
+  const charge = (merchant: string, amount: number, isFixed = false, category = 'bills') => ({ merchant, amount, isFixed, category });
+  const [loan, water, phone, gym] = [charge('Bank', 900, true), charge('Water', 100, true), charge('Phone', 50, true), charge('Gym', 30, true)];
+  const [loanEmail, waterBill, phoneBill] = [charge('Loan Payment', 900), charge('Water', 108), charge('Phone', 80, true)];
+  const paid = paidFixedCharges(
+    [loan, water, phone, gym, { ...loan }],
+    [charge('Gym', 12), charge('Shop', 30, false, 'food'), waterBill, phoneBill, loanEmail],
+  );
+  assert.deepEqual([...paid], [[loan, loanEmail], [water, waterBill], [phone, phoneBill]]);
 });

@@ -81,6 +81,41 @@ export function projectedExpenses(pace: MonthPace, fixedCommitment: number, fixe
   return variable === null ? null : round2(variable + Math.max(fixedCommitment, fixedPosted));
 }
 
+export interface Charge {
+  merchant: string;
+  category: string;
+  amount: number;
+  isFixed: boolean;
+}
+
+/**
+ * Which expense of this month pays each of last month's fixed ones, each at most once.
+ * The amount alone is enough, because a bank can change how it names the merchant. With
+ * another amount the merchant must be the same, and the expense marked as fixed or close.
+ */
+export function paidFixedCharges<T extends Charge>(previous: T[], current: T[]): Map<T, T> {
+  const paid = new Map<T, T>();
+  const free = new Set(current);
+  const match = (isPayment: (charge: T, expense: T) => boolean) => {
+    for (const charge of previous) {
+      if (paid.has(charge)) continue;
+      const payment = [...free].find((e) => e.category === charge.category && isPayment(charge, e));
+      if (!payment) continue;
+      paid.set(charge, payment);
+      free.delete(payment);
+    }
+  };
+  // The surest matches first, so a looser one never takes their expense.
+  match((charge, e) => e.merchant === charge.merchant && e.amount === charge.amount);
+  match((charge, e) => e.amount === charge.amount);
+  match(
+    (charge, e) =>
+      e.merchant === charge.merchant &&
+      (e.isFixed || Math.abs(e.amount - charge.amount) <= RECURRING_AMOUNT_TOLERANCE * charge.amount),
+  );
+  return paid;
+}
+
 /** Fixed expenses that have not been posted yet this month. */
 export function reservedForFixed(fixedCommitment: number, fixedPosted: number): number {
   return round2(Math.max(0, fixedCommitment - fixedPosted));

@@ -1,6 +1,7 @@
 import { Transaction } from '../../../temporal-workflows/src/models';
 import { NOT_CARD_PAYMENT, countable, round2 } from '../../../temporal-workflows/src/shared/money';
 import { dayOf, daysRange, monthRange, type InstantRange } from '../../../temporal-workflows/src/shared/calendar';
+import { paidFixedCharges, type Charge } from '../../../temporal-workflows/src/shared/insights';
 import type { WalletSettings } from '../../../temporal-workflows/src/shared/wallet-settings';
 import type { CategorySpendDTO, OtherCurrencyDTO } from '../types/transaction.types';
 
@@ -103,44 +104,39 @@ export async function dailyExpenses(wallet: WalletSettings, first: string, last:
   return rows.map(({ _id, spent }) => ({ ..._id, spent }));
 }
 
-export interface FixedCharge {
-  merchant: string;
-  category: string;
-  amount: number;
+export interface FixedCharge extends Charge {
   /** The last day it was posted. */
   lastDay: string;
   isPosted: boolean;
 }
 
 /**
- * The fixed expenses of a month: last month's and this month's, each once. The same
- * category, amount and merchant in both months is one commitment.
+ * The fixed expenses of a month: this month's, and last month's still to come. One that
+ * this month's bank email did not mark as fixed is here too, with `isFixed` false.
  */
 export async function fixedCharges(wallet: WalletSettings, year: number, month: number): Promise<FixedCharge[]> {
   const current = monthRange(year, month, wallet.timezone);
   const previous = month === 1 ? monthRange(year - 1, 12, wallet.timezone) : monthRange(year, month - 1, wallet.timezone);
-  const rows = await Transaction.aggregate<{
-    _id: { merchant: string; category: string; amount: number };
-    last: Date;
-  }>([
-    {
-      $match: {
-        ...countable(wallet),
-        transactionType: 'debit',
-        isFixedExpense: true,
-        transactionDate: { $gte: previous.$gte, $lt: current.$lt },
-      },
-    },
-    {
-      $group: {
-        _id: { merchant: '$merchant', category: '$category', amount: '$amount' },
-        last: { $max: '$transactionDate' },
-      },
-    },
-  ]);
-  return rows.map(({ _id, last }) => ({
-    ..._id,
-    lastDay: dayOf(last, wallet.timezone),
-    isPosted: last >= current.$gte,
+  const rows = await Transaction.find({
+    ...countable(wallet),
+    transactionType: 'debit',
+    $or: [{ transactionDate: current }, { transactionDate: previous, isFixedExpense: true }],
+  })
+    .select('merchant category amount isFixedExpense transactionDate')
+    .sort({ transactionDate: 1, _id: 1 })
+    .lean();
+  const charges = rows.map(({ merchant, category, amount, isFixedExpense, transactionDate }): FixedCharge => ({
+    merchant,
+    category: category ?? 'other',
+    amount,
+    isFixed: isFixedExpense === true,
+    lastDay: dayOf(transactionDate, wallet.timezone),
+    isPosted: transactionDate >= current.$gte,
   }));
+
+  const posted = charges.filter((c) => c.isPosted);
+  const before = charges.filter((c) => !c.isPosted);
+  const paid = paidFixedCharges(before, posted);
+  const payments = new Set(paid.values());
+  return [...before.filter((c) => !paid.has(c)), ...posted.filter((c) => c.isFixed || payments.has(c))];
 }

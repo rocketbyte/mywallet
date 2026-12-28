@@ -7,7 +7,7 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { currencyOf, hasAmount, mentionsAmount, unsuppliedDates, unsuppliedFigures } from '../figures';
+import { currencyOf, hasAmount, isUsDollarSign, mentionsAmount, unsuppliedDates, unsuppliedFigures } from '../figures';
 
 test('an amount is recognized by its currency, its notation or the word before it', () => {
   const withAmount = [
@@ -92,4 +92,13 @@ test('the currency written beside an amount is known, and a dollar wallet keeps 
   assert.equal(currencyOf('Pagué 20 euros y 300 pesos', 300, 'DOP'), undefined);
   assert.equal(currencyOf('Spent CHF 45', 45, 'USD'), 'CHF');
   assert.equal(currencyOf('Gasté 1,250.50 en Bravo ayer', 1250.5, 'DOP'), undefined);
+});
+
+test('a dollar sign alone means US dollars only in English and without pesos', () => {
+  assert.ok(isUsDollarSign('Your card 9931 was charged $18.40 at UBER TRIP', 18.4, 'DOP'));
+  assert.ok(!isUsDollarSign('Your card was charged RD$18.40 at UBER TRIP', 18.4, 'DOP'));
+  assert.ok(!isUsDollarSign('Your card was charged $1,200. Balance: 5,000 DOP', 1200, 'DOP'));
+  assert.ok(!isUsDollarSign('Consumo de $1,250.50 en Bravo', 1250.5, 'DOP'));
+  assert.ok(!isUsDollarSign('Your card was charged $18.40', 18.4, 'CAD'), 'the wallet’s own dollars');
+  assert.ok(!isUsDollarSign('You paid $5 of 18.40', 18.4, 'DOP'), 'the sign of another amount');
 });
