@@ -87,10 +87,11 @@ test('what happens after the balance adds to it', () => {
 
 test('entered after the due date, it raises no alarm, but counts the interest', () => {
   const card = start({ owed: 27_500, interestAndFees: 900, day: '2026-12-30' });
-  const { statement, balance, expectedCharges } = cardStatus(card, '2026-12-30');
+  const { statement, balance, availableCredit, expectedCharges } = cardStatus(card, '2026-12-30');
   assert.equal(statement.isOverdue, false);
   assert.equal(expectedCharges.interest, 1_330);
   assert.deepEqual(balance, { total: 27_500, interestAndFees: 900, principal: 26_600 });
+  assert.equal(availableCredit, 22_500);
   assert.equal(cardStatus(card, '2027-01-10').statement.isOverdue, false, 'nor on the next statement');
 });
 
