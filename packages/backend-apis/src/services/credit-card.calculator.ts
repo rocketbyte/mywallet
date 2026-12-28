@@ -96,8 +96,8 @@ function rollForward(card: CardInput, today: Day): RolledCard {
     };
   };
   let statement: OpenStatement = {
-    ...card.statement,
     credit: 0,
+    ...card.statement,
     instalmentPrincipal: instalmentAt(0).principal,
     overdueCharges: 0,
   };

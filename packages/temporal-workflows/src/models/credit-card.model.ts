@@ -13,7 +13,7 @@ interface CardFeeInterface {
 /**
  * A card the tenant registered. Holds only non-sensitive details: never add the
  * full number, verification code or PIN (PCI DSS requirement 3). Balances are
- * computed on read from `statement`, the terms and the linked transactions.
+ * computed on read from `statement` or `balance`, the terms and the linked transactions.
  */
 export interface CreditCardInterface extends Document {
   userId: string;
@@ -44,6 +44,15 @@ export interface CreditCardInterface extends Document {
     interestAndFees: number;
     overduePrincipal: number;
   };
+  /** What the bank showed at a moment. When present, the debt starts from it. */
+  balance?: {
+    asOf: Date;
+    /** Interest and fees included. Negative: money in the user's favour. */
+    owed: number;
+    interestAndFees: number;
+    /** False when only the balance was entered, and not the statement in force. */
+    isStatementKnown: boolean;
+  } | null;
   loans: {
     name?: string;
     amount: number;
@@ -85,6 +94,14 @@ const CreditCardSchema = new Schema<CreditCardInterface>({
     principal: { type: Number, required: true },
     interestAndFees: { type: Number, required: true },
     overduePrincipal: { type: Number, default: 0 },
+  },
+  balance: {
+    type: new Schema({
+      asOf: { type: Date, required: true },
+      owed: { type: Number, required: true },
+      interestAndFees: { type: Number, required: true },
+      isStatementKnown: { type: Boolean, required: true },
+    }, { _id: false }),
   },
   loans: [{
     _id: false,

@@ -1,11 +1,12 @@
 import { z } from 'zod';
-import { CARD_NETWORKS } from '../../../temporal-workflows/src/models/credit-card.model';
+import { CARD_NETWORKS, type CreditCardInterface } from '../../../temporal-workflows/src/models/credit-card.model';
 import { round2 } from '../../../temporal-workflows/src/shared/money';
 import { MAX_AMOUNT, calendarDay } from '../http/schemas';
 import type { CardStatus } from '../services/credit-card.calculator';
 
 const text = z.string().trim().min(1).max(60);
 const money = z.number().min(0).max(MAX_AMOUNT).transform(round2);
+const signedMoney = z.number().min(-MAX_AMOUNT).max(MAX_AMOUNT).transform(round2);
 const percent = z.number().min(0).max(1000);
 const dayOfMonth = z.number().int().min(1).max(31);
 
@@ -26,6 +27,19 @@ const statement = z
     path: ['overduePrincipal'],
     message: 'cannot be more than principal',
   });
+
+/** What the bank shows today: the debt, or what is left to spend. */
+const balance = z
+  .object({
+    /** Negative when the user has money in their favour. */
+    owed: signedMoney.optional(),
+    /** Negative when the card is over its limit. */
+    available: signedMoney.optional(),
+    /** The part that is interest and fees, when the statement is not sent. */
+    interestAndFees: money.optional(),
+  })
+  .strict()
+  .refine((b) => (b.owed === undefined) !== (b.available === undefined), 'needs either owed or available');
 
 const loan = z
   .object({
@@ -69,7 +83,8 @@ const cardFields = z
     minimumPaymentShare: z.number().gt(0).max(1),
     lateFee: fee.nullable().optional(),
     overLimitFee: fee.nullable().optional(),
-    statement,
+    statement: statement.optional(),
+    balance: balance.optional(),
     loans: z.array(loan).max(20),
   })
   .strict();
@@ -77,6 +92,9 @@ const cardFields = z
 export const CreateCreditCardSchema = cardFields.extend({
   minimumPaymentShare: cardFields.shape.minimumPaymentShare.default(1 / 12),
   loans: cardFields.shape.loans.default([]),
+}).refine((card) => card.statement || card.balance, {
+  path: ['balance'],
+  message: 'send the balance of today, the latest statement or both',
 });
 
 /** Built without the defaults: a field left out of an update must not reset the stored one. */
@@ -90,8 +108,10 @@ export type CreateCreditCardInput = z.output<typeof CreateCreditCardSchema>;
 export type UpdateCreditCardInput = z.output<typeof UpdateCreditCardSchema>;
 
 /** The card as entered, plus `status`: what it owes today. */
-export interface CreditCardDTO extends CreateCreditCardInput {
+export interface CreditCardDTO extends Omit<CreateCreditCardInput, 'statement' | 'balance'> {
   id: string;
+  statement: CreditCardInterface['statement'];
+  balance: Pick<NonNullable<CreditCardInterface['balance']>, 'asOf' | 'owed' | 'isStatementKnown'> | null;
   status: CardStatus;
   createdAt: Date;
   updatedAt: Date;
