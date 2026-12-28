@@ -128,6 +128,18 @@ export function currencyOf(text: string, amount: number, own: string): string | 
   return undefined;
 }
 
+const SPANISH_OR_PESOS =
+  /\bRD\s?\$|\b(?:DOP|MXN|COP|CLP|ARS|pesos?|compra|consumo|tarjeta|monto|pago|cuenta|transferencia|transacci[oó]n|retiro|dep[oó]sito|usted|tu)(?!\p{L})/iu;
+
+/** Whether the amount has a `$` alone that means US dollars: in English, with no sign of pesos. */
+export function isUsDollarSign(text: string, amount: number, own: string): boolean {
+  if (DOLLARS.has(own) || SPANISH_OR_PESOS.test(text)) return false;
+  return payableFigures(text).some(
+    ({ values, start }) =>
+      values.some((value) => isSame(value, amount)) && /(?<!\p{L})\$\s?$/u.test(text.slice(Math.max(0, start - 4), start)),
+  );
+}
+
 /** A number of days, a count or a year is not an amount, unless the text says so. */
 const isBareAmount = (value: number) => value > 31 && !(Number.isInteger(value) && value >= 1900 && value < 2100);
 

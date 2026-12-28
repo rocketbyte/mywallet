@@ -5,7 +5,7 @@
 import { z } from 'zod';
 import { isTransactionCategoryKey } from './categories';
 import { cleanEmailText, emailForModel } from './email-text';
-import { hasAmount, mentionsAmount } from './figures';
+import { hasAmount, isUsDollarSign, mentionsAmount } from './figures';
 
 /** Below this, a result is kept but the user must look at it. */
 export const MIN_CONFIDENCE = 0.7;
@@ -79,4 +79,10 @@ export function isAmountInEmail(amount: number, readable: EmailText): boolean {
 
 export function isCardInEmail(last4: string, readable: EmailText): boolean {
   return new RegExp(`${last4}(?!\\d)`).test(textOf(readable));
+}
+
+/** The model's currency, unless it took a US dollar sign for the wallet's own currency. */
+export function transactionCurrency(extracted: string | undefined, amount: number, readable: EmailText, own: string): string {
+  if (extracted && extracted !== own) return extracted;
+  return isUsDollarSign(textOf(readable), amount, own) ? 'USD' : own;
 }

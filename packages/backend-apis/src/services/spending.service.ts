@@ -26,7 +26,7 @@ import type {
 } from '../types/transaction.types';
 import { BudgetService } from './budget.service';
 import { CreditCardService } from './credit-card.service';
-import { dailyExpenses, fixedCharges, periodFigures, type DailyExpense } from './period-figures';
+import { dailyExpenses, fixedCharges, periodFigures, type DailyExpense, type FixedCharge } from './period-figures';
 
 /** The months before the current one that say what is usual. */
 const USUAL_MONTHS = 3;
@@ -142,14 +142,15 @@ export class SpendingService {
       variable: rows.reduce((sum, r) => sum + (r.isFixed ? 0 : r.spent), 0),
       days,
     }));
+    const sum = (some: FixedCharge[]) => some.reduce((total, c) => total + c.amount, 0);
     return computeSpendingPace({
       today: day,
       income: figures.income,
       expenses: figures.expenses,
-      variable: figures.variable,
+      variable: round2(figures.variable - sum(charges.filter((c) => c.isPosted && !c.isFixed))),
       cardCosts,
       totalBudget: budget?.totalBudget ?? 0,
-      fixedCommitment: round2(charges.reduce((sum, c) => sum + c.amount, 0)),
+      fixedCommitment: round2(sum(charges)),
       usualRate: usualDailyRate(usual),
     });
   }

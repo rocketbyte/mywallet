@@ -43,6 +43,7 @@ export interface CardStatus {
   };
   /** Everything owed today, purchases since the statement included. Negative: credit. */
   balance: { total: number; interestAndFees: number; principal: number };
+  /** As the bank shows it: interest and fees use up credit too. */
   availableCredit: number;
   overLimit: { excess: number; paymentToLimit: number; daysOver: number; feeToDate: number };
   /** What the next statement will charge if nothing more is paid. */
@@ -96,8 +97,8 @@ function rollForward(card: CardInput, today: Day): RolledCard {
     };
   };
   let statement: OpenStatement = {
-    ...card.statement,
     credit: 0,
+    ...card.statement,
     instalmentPrincipal: instalmentAt(0).principal,
     overdueCharges: 0,
   };
@@ -173,7 +174,7 @@ export function cardStatus(card: CardInput, today: Day): CardStatus {
       interestAndFees: chargesOwed,
       principal,
     },
-    availableCredit: round2(Math.max(0, card.terms.creditLimit - principal)),
+    availableCredit: round2(Math.max(0, card.terms.creditLimit - chargesOwed - principal)),
     overLimit: {
       excess,
       paymentToLimit: excess > 0 ? round2(cycle.charges + excess) : 0,

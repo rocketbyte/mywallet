@@ -3,7 +3,7 @@ import { CreditCard, Transaction } from '../../../temporal-workflows/src/models'
 import type { CreditCardInterface } from '../../../temporal-workflows/src/models/credit-card.model';
 import { linkStoredTransactions } from '../../../temporal-workflows/src/shared/card-link';
 import { bankChargeKind } from '../../../temporal-workflows/src/shared/bank-charge';
-import { addDays, dayInMonth, dayOf, startOfDay } from '../../../temporal-workflows/src/shared/calendar';
+import { addDays, dayInMonth, dayOf, startOfDay, type Day } from '../../../temporal-workflows/src/shared/calendar';
 import { round2 } from '../../../temporal-workflows/src/shared/money';
 import { today, walletSettings, type WalletSettings } from '../../../temporal-workflows/src/shared/wallet-settings';
 import { ValidationError } from '../http/errors';
@@ -19,6 +19,7 @@ import {
   type CardStatus,
   type PaymentPreview,
 } from './credit-card.calculator';
+import { lastClosingDate, startFromBalance } from './credit-card.balance';
 import type { CardActivity, CardInput } from './credit-card.cycle';
 
 /** Keeps the list, and the budget that reads every card, bounded. */
@@ -48,13 +49,16 @@ export class CreditCardService {
   }
 
   async create(userId: string, input: CreateCreditCardInput): Promise<CreditCardDTO> {
-    assertRecentStatement(input.statement, today(await walletSettings(userId)));
-    assertStatementDay(input.statement, input.statementDay);
+    const day = today(await walletSettings(userId));
+    const { balance, ...fields } = input;
+    const start = balance ? startAtBalance(balance, input, day) : { statement: input.statement! };
+    assertRecentStatement(start.statement, day);
+    assertStatementDay(start.statement, input.statementDay);
     if ((await CreditCard.countDocuments({ userId })) >= MAX_CARDS) {
       throw new InvalidCreditCardError(`A wallet can have at most ${MAX_CARDS} cards`);
     }
 
-    const card = (await CreditCard.create({ ...input, userId })).toObject();
+    const card = (await CreditCard.create({ ...fields, ...start, userId })).toObject();
     await linkStoredTransactions(userId, { id: String(card._id), lastFour: card.lastFour });
     return (await this.toDTOs(userId, [card]))[0];
   }
@@ -67,17 +71,27 @@ export class CreditCardService {
     const existing = await this.find(userId, id);
     if (!existing) return null;
 
-    if (input.statement) assertRecentStatement(input.statement, today(await walletSettings(userId)));
-    assertStatementDay(
-      input.statement ?? existing.statement,
-      input.statementDay ?? existing.statementDay,
-    );
+    const wallet = await walletSettings(userId);
+    const day = today(wallet);
+    const { balance, ...fields } = input;
+    const terms = { ...existing, ...fields };
+    let start: CardStart | Partial<CardStart> = {};
+    if (balance) {
+      const [before] = await this.toCalculatorInputs(wallet, [existing]);
+      const isStatementEntered = !!input.statement || existing.balance?.isStatementKnown !== false;
+      const statement = isStatementEntered ? terms.statement : undefined;
+      start = startAtBalance(balance, { ...terms, statement }, day, cardStatus(before, day).balance);
+    } else if (input.statement && existing.balance) {
+      start = { balance: withStatement(existing.balance, input.statement, terms.statementDay, wallet.timezone) };
+    }
 
-    const updates = { ...input };
-    if (input.statement && !input.loans) {
+    const updates = { ...fields, ...start };
+    if (updates.statement) assertRecentStatement(updates.statement, day);
+    assertStatementDay(updates.statement ?? existing.statement, terms.statementDay);
+    if (updates.statement && !input.loans) {
       updates.loans = advanceLoans(
         existing.loans,
-        monthsBetween(existing.statement.closingDate, input.statement.closingDate),
+        monthsBetween(existing.statement.closingDate, updates.statement.closingDate),
       );
     }
 
@@ -158,6 +172,7 @@ export class CreditCardService {
       lateFee: card.lateFee,
       overLimitFee: card.overLimitFee,
       statement: card.statement,
+      balance: card.balance ? pickBalance(card.balance) : null,
       loans: card.loans,
       status: cardStatus(inputs[i], day),
       createdAt: card.createdAt,
@@ -184,11 +199,12 @@ export class CreditCardService {
       .select('creditCardId cardRole transactionType merchant amount transactionDate')
       .lean();
 
-    const activity = new Map<string, CardActivity[]>();
+    const activity = new Map<string, (CardActivity & { at: Date })[]>();
     for (const row of rows) {
       const isDebit = row.cardRole !== 'payment' && row.transactionType === 'debit';
       const list = activity.get(row.creditCardId!) ?? [];
       list.push({
+        at: row.transactionDate,
         date: dayOf(row.transactionDate, timezone),
         amount: Math.abs(row.amount),
         kind: isDebit ? (bankChargeKind(row.merchant) ?? 'purchase') : 'credit',
@@ -196,19 +212,86 @@ export class CreditCardService {
       activity.set(row.creditCardId!, list);
     }
 
-    return cards.map((card) => ({
-      terms: card,
-      statement: {
-        closingDate: card.statement.closingDate,
-        principal: card.statement.principal,
-        charges: card.statement.interestAndFees,
-        overduePrincipal: card.statement.overduePrincipal,
-      },
-      loans: card.loans,
-      activity: activity.get(String(card._id)) ?? [],
-    }));
+    return cards.map((card) => {
+      const own = activity.get(String(card._id)) ?? [];
+      const input = {
+        terms: card,
+        statement: {
+          closingDate: card.statement.closingDate,
+          principal: card.statement.principal,
+          charges: card.statement.interestAndFees,
+          overduePrincipal: card.statement.overduePrincipal,
+        },
+        loans: card.loans,
+      };
+      const { balance } = card;
+      if (!balance) return { ...input, activity: own };
+      return startFromBalance(
+        input,
+        { ...balance, day: dayOf(balance.asOf, timezone) },
+        own.filter((a) => a.at <= balance.asOf),
+        own.filter((a) => a.at > balance.asOf),
+      );
+    });
   }
 }
+
+type CardStart = Required<Pick<CreditCardInterface, 'statement' | 'balance'>>;
+
+interface StartTerms {
+  creditLimit: number;
+  statementDay: number;
+  /** The one the user entered, if any. */
+  statement?: CreditCardInterface['statement'];
+}
+
+/**
+ * Where a card starts when its bank shows this balance now. `calculated` is what the
+ * app thought was owed: its interest stays, less what was paid without a record.
+ */
+function startAtBalance(
+  input: NonNullable<CreateCreditCardInput['balance']>,
+  { creditLimit, statementDay, statement }: StartTerms,
+  day: Day,
+  calculated = { total: 0, interestAndFees: 0 },
+): CardStart {
+  const closingDate = lastClosingDate(day, statementDay);
+  const isStatementKnown = statement?.closingDate === closingDate;
+  const owed = input.owed ?? round2(creditLimit - input.available!);
+  if ((input.interestAndFees ?? 0) > Math.max(0, owed)) {
+    throw new InvalidCreditCardError('balance.interestAndFees cannot be more than the balance');
+  }
+  const paid = Math.max(0, calculated.total - owed);
+  const estimated = Math.min(Math.max(0, owed), Math.max(0, calculated.interestAndFees - paid));
+  return {
+    statement: isStatementKnown
+      ? statement
+      : { closingDate, principal: 0, interestAndFees: 0, overduePrincipal: 0 },
+    balance: {
+      asOf: new Date(),
+      owed,
+      interestAndFees: isStatementKnown ? 0 : (input.interestAndFees ?? round2(estimated)),
+      isStatementKnown,
+    },
+  };
+}
+
+/** The balance after a statement is entered: more exact if it was in force then, else out of date. */
+function withStatement(
+  balance: NonNullable<CreditCardInterface['balance']>,
+  { closingDate }: { closingDate: Day },
+  statementDay: number,
+  timezone: string,
+): CreditCardInterface['balance'] {
+  if (closingDate !== lastClosingDate(dayOf(balance.asOf, timezone), statementDay)) return null;
+  return { ...balance, interestAndFees: 0, isStatementKnown: true };
+}
+
+const pickBalance = ({ asOf, owed, isStatementKnown }: NonNullable<CreditCardInterface['balance']>) => ({
+  asOf,
+  owed,
+  isStatementKnown,
+});
 
 function assertRecentStatement({ closingDate }: { closingDate: string }, today: string): void {
   if (closingDate > today) {

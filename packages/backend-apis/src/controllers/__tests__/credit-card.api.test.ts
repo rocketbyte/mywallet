@@ -229,6 +229,75 @@ test('the balance follows linked transactions, and a newer statement replaces th
   );
 });
 
+/** The terms and today's balance, as someone reads them in their bank's app. */
+const { statement: _statement, ...TERMS } = CARD;
+
+test('a card needs only its terms and the balance of today, or what is available', async () => {
+  for (const balance of [{ owed: 2_400 }, { available: 7_600 }]) {
+    const { body, status } = await call('POST', '/credit-cards', { ...TERMS, balance });
+    assert.equal(status, 201, JSON.stringify(body));
+    const card = body.creditCard;
+    assert.equal(card.balance.owed, 2_400);
+    assert.equal(card.balance.isStatementKnown, false);
+    assert.equal(card.statement.closingDate, '2026-06-10');
+    assert.equal(card.status.statement.dueDate, '2026-06-30');
+    assert.equal(card.status.statement.remaining.total, 2_400);
+    assert.equal(card.status.statement.remainingMinimum, 200);
+    assert.equal(card.status.expectedCharges.interest, 120);
+  }
+  const all = (await call('GET', '/transactions')).body;
+  assert.equal(all.pagination.total, 0, 'the debt is not recorded as spending');
+});
+
+test('an email that arrives after the balance does not count twice', async () => {
+  const { body } = await call('POST', '/credit-cards', { ...TERMS, balance: { owed: 2_400 } });
+  const read = async () => (await call('GET', `/credit-cards/${body.creditCard.id}`)).body.creditCard.status;
+  await createTx({ amount: 400, creditCardId: body.creditCard.id });
+  assert.equal((await read()).balance.total, 2_400);
+  assert.equal((await read()).statement.remaining.total, 2_000);
+
+  await createTx({ amount: 300, creditCardId: body.creditCard.id, transactionDate: new Date(2026, 5, 15, 13).toISOString() });
+  assert.equal((await read()).balance.total, 2_700);
+});
+
+test('a new balance corrects the card, and the statement makes it exact', async () => {
+  const card = await createCard({
+    statement: { closingDate: '2026-05-10', principal: 5_000, interestAndFees: 0 },
+    loans: [{ name: 'Phone', amount: 1_200, annualRate: 0, payments: 12, paymentsBilled: 3 }],
+  });
+  const patch = async (body: object) => {
+    const res = await call('PATCH', `/credit-cards/${card.id}`, body);
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    return res.body.creditCard;
+  };
+  const corrected = await patch({ balance: { owed: 6_000 } });
+  assert.equal(corrected.status.balance.total, 6_000);
+  assert.equal(corrected.loans[0].paymentsBilled, 4);
+
+  const exact = await patch({ statement: { closingDate: '2026-06-10', principal: 5_100, interestAndFees: 250 } });
+  assert.equal(exact.balance.isStatementKnown, true);
+  assert.equal(exact.status.balance.total, 6_000);
+  assert.equal(exact.status.statement.remaining.total, 5_350);
+  assert.equal(exact.loans[0].paymentsBilled, 4, 'not advanced twice');
+
+  const updated = await patch({ balance: { owed: 350 } });
+  assert.equal(updated.balance.isStatementKnown, true);
+  assert.deepEqual(updated.status.balance, { total: 350, interestAndFees: 0, principal: 350 });
+
+  const moved = await patch({ statementDay: 5, balance: { available: 9_000 } });
+  assert.equal(moved.statement.closingDate, '2026-06-05');
+  assert.equal(moved.status.balance.total, 1_000);
+});
+
+test('a balance that makes no sense is a 400', async () => {
+  const card = await createCard();
+  for (const balance of [{}, { owed: 1, available: 1 }, { owed: 'x' }, { owed: 100, interestAndFees: 101 }, { owed: 1, cvv: 1 }]) {
+    assert.equal((await call('POST', '/credit-cards', { ...TERMS, balance })).status, 400, JSON.stringify(balance));
+    assert.equal((await call('PATCH', `/credit-cards/${card.id}`, { balance })).status, 400, JSON.stringify(balance));
+  }
+  assert.equal((await call('POST', '/credit-cards', TERMS)).status, 400);
+});
+
 test('the statement day only changes together with a matching statement', async () => {
   const card = await createCard();
   const path = `/credit-cards/${card.id}`;

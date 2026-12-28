@@ -155,6 +155,17 @@ test('a category far above its usual spending by this day is marked', async () =
   assert.deepEqual(marked, ['housing', 'groceries']);
 });
 
+test('a fixed expense the bank renamed is neither expected again nor everyday spending', async () => {
+  await seed('2026-11-05', 69_836.92, { merchant: 'Banreservas', category: 'housing', isFixedExpense: true });
+  await seed('2026-12-01', 69_836.92, { merchant: 'Loan Payment', category: 'housing' });
+  await seed('2026-12-20', 2_700);
+  const { forecast, upcoming, cashFlow } = await summary();
+  assert.equal(forecast.reservedForFixed, 0);
+  assert.equal(forecast.projectedExpenses, 72_885.31); // 69,836.92 + 2,700 + 4 days at 27÷31 of 100
+  assert.deepEqual(upcoming, []);
+  assert.equal(cashFlow.expenses, 72_536.92);
+});
+
 test('what is coming: monthly charges, unposted fixed expenses and a card due soon', async () => {
   for (const month of ['10', '11', '12']) await seed(`2026-${month}-05`, 15, { merchant: 'Netflix' });
   const fixed = { isFixedExpense: true, category: 'housing' };

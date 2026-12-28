@@ -28,7 +28,7 @@ const controller = new CreditCardController();
  *       description: >
  *         Never send a full card number, verification code or PIN: unknown fields
  *         and long digit runs reject the request. Amounts are in the wallet's currency.
- *       required: [name, network, lastFour, creditLimit, annualInterestRate, statementDay, paymentDueDay, statement]
+ *       required: [name, network, lastFour, creditLimit, annualInterestRate, statementDay, paymentDueDay]
  *       properties:
  *         name:               { type: string, maxLength: 60, example: Everyday card }
  *         network:            { type: string, enum: [visa, mastercard, amex, discover, diners, jcb, unionpay, other] }
@@ -46,13 +46,24 @@ const controller = new CreditCardController();
  *         overLimitFee:       { $ref: '#/components/schemas/CardFee' }
  *         statement:
  *           type: object
- *           description: The latest statement from the bank. Sending a newer one replaces the starting point.
+ *           description: The latest statement from the bank. Sending a newer one replaces the starting point. A new card needs this, `balance` or both.
  *           required: [closingDate, principal, interestAndFees]
  *           properties:
  *             closingDate:      { type: string, format: date, description: Must fall on the statement day and not be in the future. }
  *             principal:        { type: number, example: 50000, description: "Balance without interest and fees." }
  *             interestAndFees:  { type: number, example: 3000 }
  *             overduePrincipal: { type: number, default: 0, description: Principal left unpaid from earlier minimum payments. }
+ *         balance:
+ *           type: object
+ *           description: >
+ *             What the bank shows today, as exactly one of `owed` or `available`. The debt
+ *             starts from it and nothing is recorded as spending. With the statement in
+ *             force also known, later purchases are told apart; without it, everything but
+ *             the recorded purchases counts as due.
+ *           properties:
+ *             owed:            { type: number, example: 27500, description: Negative when the user has money in their favour. }
+ *             available:       { type: number, example: 22500, description: Negative when the card is over its limit. }
+ *             interestAndFees: { type: number, example: 1000, description: The part that is interest and fees. Ignored when the statement is known. }
  *         loans:
  *           type: array
  *           maxItems: 20
@@ -84,9 +95,17 @@ const controller = new CreditCardController();
  *         - type: object
  *           properties:
  *             id: { type: string }
+ *             balance:
+ *               type: object
+ *               nullable: true
+ *               description: The last balance entered; null when the card starts from its statement.
+ *               properties:
+ *                 asOf:             { type: string, format: date-time }
+ *                 owed:             { type: number }
+ *                 isStatementKnown: { type: boolean, description: False when what is due is an estimate. }
  *             status:
  *               type: object
- *               description: What the card owes today, computed from the entered statement, the terms and the linked transactions.
+ *               description: What the card owes today, computed from the entered statement or balance, the terms and the linked transactions.
  *               properties:
  *                 statement:
  *                   type: object

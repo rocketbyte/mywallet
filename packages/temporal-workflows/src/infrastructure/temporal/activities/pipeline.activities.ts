@@ -36,6 +36,7 @@ import {
   isInjectedAmount,
   mayBeTransaction,
   readableEmail,
+  transactionCurrency,
   type EmailText,
 } from '../../../shared/extraction';
 import { renderTemplate } from '../../../shared/render-template';
@@ -148,7 +149,7 @@ export function createPipelineActivities(container: DependencyContainer) {
       return {
         ...data,
         merchant: normalizeMerchant(data.merchant) || 'Unknown',
-        currency: data.currency ?? wallet.currency,
+        currency: transactionCurrency(data.currency, data.amount, email, wallet.currency),
         transactionDate: pickReliableDate(data.transactionDate, new Date(input.date), wallet.timezone),
         transactionType:
           data.transactionType ?? (input.classificationResult.transactionType === 'credit' ? 'credit' : 'debit'),

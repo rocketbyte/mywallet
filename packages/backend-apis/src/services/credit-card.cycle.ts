@@ -35,6 +35,10 @@ export interface CardStatement {
   charges: number;
   /** The part of `principal` that earlier minimum payments left unpaid. */
   overduePrincipal: number;
+  /** Money the user is owed; new purchases use it up. */
+  credit?: number;
+  /** Its minimum payment is not asked for. */
+  isMinimumMet?: boolean;
 }
 
 export interface CardLoan {
@@ -135,7 +139,6 @@ export function minimumPayment(
 
 /** A statement in force, with what rolling it forward needs. */
 export interface OpenStatement extends CardStatement {
-  /** Money the user is owed; new purchases use it up. */
   credit: number;
   /** This statement's loan instalments, inside `principal`. */
   instalmentPrincipal: number;
@@ -176,7 +179,9 @@ export function runCycle(
   lastDay: Day,
 ): CycleState {
   const dueDate = dueDateAfter(statement.closingDate, terms.paymentDueDay);
-  const minimum = minimumPayment(statement, statement.instalmentPrincipal, terms.minimumPaymentShare);
+  const minimum = statement.isMinimumMet
+    ? 0
+    : minimumPayment(statement, statement.instalmentPrincipal, terms.minimumPaymentShare);
   const minimumPrincipal = round2(minimum - statement.charges);
 
   const cycleActivity = activity.filter((a) => a.date > statement.closingDate && a.date <= lastDay);
@@ -291,7 +296,7 @@ export function closeCycle(
 
   // A due date after this closing has not been missed yet; only what was already
   // overdue carries on.
-  const missed = cycle.dueDate <= closingDate;
+  const missed = cycle.dueDate <= closingDate && !statement.isMinimumMet;
 
   // A credit balance pays the new principal first, then the new charges.
   const principal = round2(cycle.principal + cycle.unbilled + instalment.principal);
