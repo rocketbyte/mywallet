@@ -114,16 +114,24 @@ Amounts in turns from an earlier day MUST NOT count as verified in a new answer,
 ### Requirement: SSE event types
 The server MUST emit only these event payload types:
 
-- `{ type: "delta", text }` — incremental assistant text
-- `{ type: "tool_call", id, name, input }` — a tool the model decided to invoke
-- `{ type: "tool_result", id, output, isError? }` — result of a tool execution
-- `{ type: "proposal", id, transaction }` — a draft for the user to confirm; `id` identifies it on every device
-- `{ type: "done", reason }` — terminal success; the answer is stored
-- `{ type: "error", error, message, requestId? }` — terminal failure
+- `{ type: "delta", text }`
+- `{ type: "tool_call", id, name, input }`
+- `{ type: "tool_result", id, output, isError? }`
+- `{ type: "proposal", id, transaction }`
+- `{ type: "done", reason }`
+- `{ type: "error", error, message, requestId? }`
+
+#### Scenario: Answer with a lookup
+- **When** the model looks something up and answers
+- **Then** `tool_call` and `tool_result` arrive before the `delta` events with the text of the answer
 
 #### Scenario: Proposal
 - **When** the user reports an expense
-- **Then** the `proposal` event carries an id, and reading the conversation later returns the same proposal with that id
+- **Then** the `proposal` event carries a draft to confirm and an id, and reading the conversation later returns the same proposal with that id
+
+#### Scenario: End of the stream
+- **When** the stream ends without the client closing it
+- **Then** the last event is `done`, once the answer is stored, or `error`
 
 ### Requirement: Conversation history rolling window
 The model MUST receive the most recent turns of the stored conversation, limited in number and tokens. When a `conversationId` is sent, turns supplied by the client MUST be ignored.
