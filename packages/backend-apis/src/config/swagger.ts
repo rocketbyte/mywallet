@@ -27,7 +27,7 @@ This API provides powerful tools to interact with your financial data, automate 
     tags: [
       { name: 'Insights', description: 'Figures, comparisons and forecasts computed from the transactions' },
       { name: 'Users', description: 'Authenticated user identity and linked IDPs' },
-      { name: 'Chat', description: 'Streaming chat with the Mintly agent (tool-driven)' },
+      { name: 'Chat', description: 'Streaming chat with the Kualtico agent (tool-driven)' },
       { name: 'Gmail', description: 'Gmail OAuth and real-time synchronization' },
       { name: 'Emails', description: 'Financial email storage and searching' },
       { name: 'Pipeline', description: 'AI pipeline — manage prompts and manually trigger transaction extraction' },
