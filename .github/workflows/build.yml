@@ -183,7 +183,7 @@ jobs:
             --set worker.image.tag="${IMAGE_TAG}" \
             --set secrets.docs.user="${DOCS_USER}" \
             --set secrets.docs.password="${DOCS_PASSWORD}" \
-            --timeout 10m
+            --timeout 30m
 
           rm /tmp/values-secrets.yaml
 

@@ -21,10 +21,11 @@ metadata:
 spec:
   backoffLimit: 3
   # Bound the whole hook (across retries) so it always reaches a terminal state
-  # well before Helm's hook wait — a stuck attempt fails the release fast and
-  # clearly instead of hanging with an opaque "timed out waiting for the
-  # condition". Each individual attempt is bounded by the pod deadline below.
-  activeDeadlineSeconds: 480
+  # before Helm's hook wait (`--timeout` in build.yml). It has to include the
+  # download of the new image, which has taken over 8 minutes on the Raspberry Pi.
+  # A stuck attempt still fails fast: the wait for Temporal ends after ~90s and
+  # the seed itself after 60s.
+  activeDeadlineSeconds: 1500
   ttlSecondsAfterFinished: 600
   template:
     metadata:
@@ -33,9 +34,9 @@ spec:
         app.kubernetes.io/instance: {{ .Release.Name }}
     spec:
       restartPolicy: Never
-      # Per-attempt cap: bounds the init wait + seed run so no single pod can
-      # block indefinitely.
-      activeDeadlineSeconds: 150
+      # Per-attempt cap: it counts the image download too, besides the init wait
+      # and the seed run, which have limits of their own.
+      activeDeadlineSeconds: 1320
       {{- with .Values.global.imagePullSecrets }}
       imagePullSecrets:
         {{- toYaml . | nindent 8 }}
