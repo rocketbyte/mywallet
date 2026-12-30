@@ -45,16 +45,20 @@ All routes are `owner`, answer `Cache-Control: no-store`, and take the owner fro
 | The `messageId` is | The server |
 |---|---|
 | new | stores the question, then calls the model |
-| known, `complete` | sends the stored answer again, without the model |
+| known, `complete` | sends the stored answer again, without the model: its text as `delta`, its proposals with the same ids, then `done` |
 | known, any other status | answers again in the same exchange, as a new `attempt` |
 | known, with another text or conversation | 409 `MESSAGE_ID_REUSED` |
+
+- Texts are compared **after masking**, because only the masked one is stored. Otherwise a question with a card number could never be sent again.
+- **A new attempt keeps the proposals already `saved`** and replaces the others. When the new answer drafts the same transaction as a saved one
+  (type, amount, merchant and day), it keeps that id and status, so that Try again does not offer the same expense twice.
 
 ### Reading and deleting
 | Route | Answer |
 |---|---|
 | `GET /api/chat/conversations?limit=20&cursor=` | `{ conversations: [{ id, title, lastMessageAt }], pagination: { limit, nextCursor } }`, latest first |
 | `GET /api/chat/conversations/:id/messages?limit=30&cursor=` | `{ messages: [Exchange], pagination: { limit, nextCursor } }`, the latest page first, oldest to newest inside it |
-| `PATCH /api/chat/conversations/:id/proposals/:proposalId` | body `{ "status": "dismissed" }`; 409 when it was already saved |
+| `PATCH /api/chat/conversations/:id/proposals/:proposalId` | body `{ "status": "dismissed" }`; 200 `{ proposal }`, also when it was dismissed before; 404 `PROPOSAL_NOT_FOUND`; 409 `PROPOSAL_ALREADY_SAVED` |
 | `DELETE /api/chat/conversations/:id` | 204, also when it no longer exists |
 | `DELETE /api/chat/conversations` | 204, deletes all of the caller's |
 
@@ -72,8 +76,10 @@ All routes are `owner`, answer `Cache-Control: no-store`, and take the owner fro
 
 ### `POST /api/transactions` with `proposalId`
 - The transaction's `emailId` becomes `chat-<proposalId>`. The unique index on `userId` + `emailId` already exists, so the
-  database itself refuses a second one. The second request gets the first transaction with 200, and no second budget alert.
+  database itself refuses a second one. The first request gets 201, and any later one the first transaction with 200, both as
+  `{ transaction }`, and no second budget alert. A `proposalId` that is not a UUID is a 400.
 - The transaction is created first and the proposal is marked `saved` after. If marking fails, saving again repairs it.
+- A dismissed proposal can still be saved, from a device that had not seen it dismissed. It becomes `saved`.
 - An id of a proposal that was deleted still saves the transaction: it is only a key against duplicates.
 
 ## Life of an answer
@@ -110,8 +116,9 @@ All routes are `owner`, answer `Cache-Control: no-store`, and take the owner fro
 | Text in logs | logs hold ids, status and sizes only, also when decryption fails |
 | Too much use | the existing 20 messages a minute and the daily token limit; pages of at most 50; 4,000 characters a question |
 
-- **Settings:** `CHAT_ENCRYPTION_KEY` and `CHAT_ENCRYPTION_KEY_PREVIOUS`, with the format of `TOKEN_ENCRYPTION_KEY`. In production the
-  API does not start without the first. The cipher is shared with the credentials; their stored format does not change.
+- **Settings:** `CHAT_ENCRYPTION_KEY` and `CHAT_ENCRYPTION_KEY_PREVIOUS`, with the format of `TOKEN_ENCRYPTION_KEY`. With `NODE_ENV=production`,
+  which the Raspberry Pi uses, the API does not start without the first. The Helm chart also refuses to render without it, with a message that
+  names the setting: the deploy then fails before it changes anything, and the version that is running goes on. The cipher is shared with the credentials; their stored format does not change.
 - **Not end-to-end encrypted.** The server must read the text to answer. Whoever controls both the server and the key can read it.
 - **Not encrypted:** ids, dates, status. They are needed to search and order.
 
@@ -136,10 +143,14 @@ both collections.
 - **Uploading the conversations open in browsers today.** The server cannot know that the assistant's part is authentic.
 
 ## Before release
+There is one server, a Raspberry Pi with real data. **A push to `dev` deploys to it by itself**, and `main` only builds images. So the pull request can be
+merged into `main` at any time, but the two points marked "Needed" come before it reaches `dev`.
+
 Storing the only copy on the server makes its database matter more. In the repository I found one MongoDB 4.4 instance on one disk
 of 10 GB, and only a manual backup command.
 - **Needed:** an automatic daily backup, kept off that machine, and one restore tested.
-- **Needed:** a copy of `CHAT_ENCRYPTION_KEY` outside the cluster and apart from the backups. Without it the conversations cannot be opened.
+- **Needed:** `CHAT_ENCRYPTION_KEY` in the GitHub secret `HELM_VALUES_SECRETS`, where the deploy reads its settings, and a copy outside the cluster and
+  apart from the backups. Without it the conversations cannot be opened.
 - **Advised:** a supported MongoDB version, in its own change.
 
 ## Sources
