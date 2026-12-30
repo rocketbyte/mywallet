@@ -132,7 +132,7 @@ never the amounts, the names or the key.
 ## 3. Name
 Only the words change: the assistant's instructions and the API documentation. Data, addresses and the project keep their names.
 
-`PROJECT.md` says that what it does not describe is out of scope, and it describes no access for agents. It needs a section 3.8 before that part is built.
+The project document, in `CLAUDE.md`, says that what it does not describe is out of scope, and it describes no access for agents. The owner asked for it, so this change adds section 3.8.
 
 ## Sources
 - Interest: *Instructivo para la Aplicación del Reglamento de Tarjetas de Crédito*, 2013, as cited in `add-credit-cards`.
