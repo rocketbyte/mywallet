@@ -39,6 +39,12 @@ const controller = new TransactionController();
  *         name: creditCardId
  *         schema: { type: string }
  *       - in: query
+ *         name: paidWith
+ *         description: |
+ *           `card` for what was bought with a registered card, also one deleted since, and
+ *           `other` for the rest. A payment to a card is in neither.
+ *         schema: { type: string, enum: [card, other] }
+ *       - in: query
  *         name: currency
  *         schema: { type: string, example: DOP }
  *       - in: query

@@ -111,6 +111,9 @@ const TYPE_FILTERS = {
   card_payment: { cardRole: 'payment' },
 } as const;
 
+/** A payment to a card is in neither, also when it is asked for by its type. */
+const PAID_WITH = { card: { cardRole: 'purchase' }, other: { cardRole: null } } as const;
+
 /** Rows stored before a flag existed have no field; `$ne` counts them as false. */
 const flag = (value: boolean) => (value ? true : { $ne: true });
 
@@ -130,6 +133,7 @@ function listQuery(wallet: WalletSettings, filters: Partial<TransactionFilters>)
       },
     }),
     ...(creditCardId && { creditCardId }),
+    ...(filters.paidWith && { $and: [PAID_WITH[filters.paidWith]] }),
     ...(currency && { currency }),
     ...(source && { source }),
     ...(filters.isFixedExpense !== undefined && { isFixedExpense: flag(filters.isFixedExpense) }),

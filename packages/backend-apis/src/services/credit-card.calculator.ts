@@ -3,7 +3,7 @@
  * no database. The card starts from the last statement the user entered and is rolled
  * forward one cycle at a time (`credit-card.cycle.ts`) from its activity.
  */
-import { addDays, dayInMonth, type Day } from '../../../temporal-workflows/src/shared/calendar';
+import { addDays, dayInMonth, monthDays, type Day } from '../../../temporal-workflows/src/shared/calendar';
 import { round2 } from '../../../temporal-workflows/src/shared/money';
 import {
   closeCycle,
@@ -13,6 +13,7 @@ import {
   paidByDueDate,
   recordedCharges,
   runCycle,
+  type CardActivity,
   type CardInput,
   type CycleCharges,
   type CycleState,
@@ -68,7 +69,7 @@ export interface PaymentPreview {
 }
 
 /** Later than any due date: asks what is charged if nothing more is paid. */
-const NO_MORE_PAYMENTS: Day = '9999-12-31';
+export const NO_MORE_PAYMENTS: Day = '9999-12-31';
 
 interface RolledCard {
   /** The statement in force, its cycle so far and what that cycle will charge. */
@@ -81,14 +82,17 @@ interface RolledCard {
   cycles: number;
   /** What each statement charged that no transaction shows, the entered one first. */
   closed: { closingDate: Day; estimated: number }[];
+  /** The card's activity until today. */
+  activity: CardActivity[];
+  /** The loan instalments that join the statement closing after `cycles` cycles. */
+  instalmentAt: (cycles: number) => Instalment;
 }
 
 /** A statement is in force from the day after it closes. */
-function rollForward(card: CardInput, today: Day): RolledCard {
+export function rollForward(card: CardInput, today: Day): RolledCard {
   const { terms, loans } = card;
   const activity = card.activity.filter((a) => a.date <= today);
   const schedules = loans.map((loan) => ({ billed: loan.paymentsBilled, rows: loanInstalments(loan) }));
-  /** The loan instalments that join the statement closing after `cycles` cycles. */
   const instalmentAt = (cycles: number): Instalment => {
     const rows = schedules.flatMap(({ billed, rows }) => rows[billed + cycles - 1] ?? []);
     return {
@@ -134,6 +138,8 @@ function rollForward(card: CardInput, today: Day): RolledCard {
     recorded: open.recorded,
     cycles,
     closed,
+    activity,
+    instalmentAt,
   };
 }
 
@@ -220,25 +226,50 @@ export function previewPayment(card: CardInput, amount: number, today: Day): Pay
   };
 }
 
-/**
- * The card's certain cost in a calendar month (`month` 1-12) that no transaction shows:
- * the charges of the statement that closes in it, without those the bank announced.
- * Before it closes, that is the loan interest and the over-limit fee so far; the card
- * interest and late fee join once the due date passes unpaid.
- */
-export function costsInMonth(card: CardInput, year: number, month: number, today: Day): number {
-  const inMonth = (day: Day) => day.startsWith(`${year}-${String(month).padStart(2, '0')}-`);
-  const { statement, cycle, expected, recorded, closed } = rollForward(card, today);
+/** What a card adds to a calendar month and no transaction shows. */
+export interface MonthCost {
+  /** Of the statement that closes in the month. */
+  closingDate: Day;
+  /** The due date that decides `ifUnpaid`; null when no statement is left to close in the month. */
+  dueDate: Day | null;
+  /** Certain already. Null before the month of the entered statement, when nothing is known. */
+  charged: number | null;
+  /** What the statement still to close would add to it if nothing more is paid. */
+  ifUnpaid: number;
+}
 
-  let total = closed.filter((c) => inMonth(c.closingDate)).reduce((sum, c) => sum + c.estimated, 0);
-  if (inMonth(nextClosingDate(statement.closingDate, card.terms.statementDay))) {
-    const missedDueDate =
-      today > cycle.dueDate &&
-      paidByDueDate(statement, cycle.dueDate, card.activity) < fullAmount(statement);
-    total += expected.loanInterest;
-    if (!recorded.fee) total += cycle.overLimitFee;
-    if (missedDueDate && !recorded.fee) total += expected.lateFee;
-    if (missedDueDate && !recorded.interest) total += expected.interest;
-  }
-  return round2(total);
+/**
+ * The costs of the statement that closes in each month (`YYYY-MM`), without those the
+ * bank announced. Before it closes, the certain ones are the loan interest and the
+ * over-limit fee so far; the card interest and late fee join once the due date passes unpaid.
+ */
+export function monthCosts(card: CardInput, months: string[], today: Day): MonthCost[] {
+  const { statement, cycle, expected, recorded, closed } = rollForward(card, today);
+  const openClosing = nextClosingDate(statement.closingDate, card.terms.statementDay);
+  const missedDueDate =
+    today > cycle.dueDate && paidByDueDate(statement, cycle.dueDate, card.activity) < fullAmount(statement);
+  let certain = expected.loanInterest;
+  if (!recorded.fee) certain += cycle.overLimitFee;
+  if (missedDueDate && !recorded.fee) certain += expected.lateFee;
+  if (missedDueDate && !recorded.interest) certain += expected.interest;
+  const estimated = expected.total - recorded.interest - recorded.fee;
+
+  return months.map((month) => {
+    const isIn = (day: Day) => day.startsWith(`${month}-`);
+    const isOpen = isIn(openClosing);
+    const isKnown = month >= card.statement.closingDate.slice(0, 7);
+    const billed = closed.filter((c) => isIn(c.closingDate)).reduce((sum, c) => sum + c.estimated, 0);
+    return {
+      closingDate: dayInMonth(`${month}-01`, 0, card.terms.statementDay),
+      dueDate: isOpen ? cycle.dueDate : null,
+      charged: isKnown ? round2(billed + (isOpen ? certain : 0)) : null,
+      ifUnpaid: isOpen ? round2(Math.max(0, estimated - certain)) : 0,
+    };
+  });
+}
+
+/** The card's certain cost in a calendar month (`month` 1-12) that no transaction shows. */
+export function costsInMonth(card: CardInput, year: number, month: number, today: Day): number {
+  const [{ charged }] = monthCosts(card, [monthDays(year, month).first.slice(0, 7)], today);
+  return charged ?? 0;
 }

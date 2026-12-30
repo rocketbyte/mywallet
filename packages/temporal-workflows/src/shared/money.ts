@@ -3,7 +3,8 @@
  * expense, and the balance. Queries the database, so it is for activities and
  * services only, never for workflow code.
  */
-import { Transaction } from '../models/transaction.model';
+import { Transaction, type CardRole } from '../models/transaction.model';
+import { bankChargeKind } from './bank-charge';
 import { addDays, monthRange, startOfDay, type Day, type InstantRange } from './calendar';
 import type { WalletSettings } from './wallet-settings';
 
@@ -51,6 +52,84 @@ export async function categoryTotals(
     { $sort: { total: -1, _id: 1 } },
   ]);
   return rows.map(({ _id, total, count }) => ({ category: _id ?? 'other', total: round2(total), count }));
+}
+
+export interface MonthTotals {
+  income: number;
+  /** Always `withoutCards.total + onCards.total`. */
+  expenses: number;
+  withoutCards: { total: number; count: number };
+  /** `bankCharges` is what the banks charged themselves, already inside `total`. */
+  onCards: { total: number; count: number; bankCharges: number };
+  /** They settle purchases that already counted, so they are in none of the others. */
+  cardPayments: { total: number; count: number };
+  /** Of everything but card payments. */
+  count: number;
+}
+
+/**
+ * What each month had in each currency, by month (`YYYY-MM`) and currency; one without
+ * transactions is not in it. An expense is on a card by its role, which survives
+ * deleting the card, so an old month never changes. `bankCharges` is only told for
+ * `detailed`, because it needs the merchants of that month.
+ */
+export async function totalsByMonth(
+  { userId, timezone }: WalletSettings,
+  transactionDate: InstantRange,
+  detailed: string,
+): Promise<Map<string, Map<string, MonthTotals>>> {
+  const month = { $dateToString: { format: '%Y-%m', date: '$transactionDate', timezone } };
+  const isPurchase = { $and: [{ $eq: ['$cardRole', 'purchase'] }, { $eq: ['$transactionType', 'debit'] }] };
+  const rows = await Transaction.aggregate<{
+    _id: { month: string; currency: string; type: 'credit' | 'debit'; role: CardRole | null; merchant: string | null };
+    total: number;
+    count: number;
+  }>([
+    { $match: { userId, transactionDate } },
+    {
+      $group: {
+        _id: {
+          month,
+          currency: '$currency',
+          type: '$transactionType',
+          role: { $ifNull: ['$cardRole', null] },
+          merchant: { $cond: [{ $and: [{ $eq: [month, detailed] }, isPurchase] }, '$merchant', null] },
+        },
+        total: { $sum: '$amount' },
+        count: { $sum: 1 },
+      },
+    },
+  ]);
+
+  const groups = new Map<string, Map<string, typeof rows>>();
+  for (const row of rows) {
+    const byCurrency = groups.get(row._id.month) ?? new Map<string, typeof rows>();
+    byCurrency.set(row._id.currency, [...(byCurrency.get(row._id.currency) ?? []), row]);
+    groups.set(row._id.month, byCurrency);
+  }
+  return new Map(
+    [...groups].map(([key, byCurrency]) => [key, new Map([...byCurrency].map(([currency, some]) => [currency, addUp(some)]))]),
+  );
+
+  function addUp(some: typeof rows): MonthTotals {
+    const sum = (of: typeof rows) => ({
+      total: round2(of.reduce((total, r) => total + r.total, 0)),
+      count: of.reduce((count, r) => count + r.count, 0),
+    });
+    const counted = some.filter((r) => r._id.role !== 'payment');
+    const debits = counted.filter((r) => r._id.type === 'debit');
+    const purchases = debits.filter((r) => r._id.role === 'purchase');
+    const [expenses, onCards] = [sum(debits), sum(purchases)];
+    return {
+      income: sum(counted.filter((r) => r._id.type === 'credit')).total,
+      expenses: expenses.total,
+      // What is left, so that rounding never makes the parts differ from the whole.
+      withoutCards: { total: round2(expenses.total - onCards.total), count: expenses.count - onCards.count },
+      onCards: { ...onCards, bankCharges: sum(purchases.filter((r) => bankChargeKind(r._id.merchant ?? ''))).total },
+      cardPayments: sum(some.filter((r) => r._id.role === 'payment')),
+      count: sum(counted).count,
+    };
+  }
 }
 
 /** Everything recorded, or recorded up to the end of a day: income minus expenses. */

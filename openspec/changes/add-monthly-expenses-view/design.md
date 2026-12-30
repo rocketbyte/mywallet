@@ -104,7 +104,7 @@ Run against the current calculator on 2026-12-27. All: limit 50,000, 60% a year,
 | **B.** As A, with a late fee of 500, a purchase of 6,580 on Dec 23, and a loan of 12,000 at 24% with 3 of 12 billed | full | 0 | 0 | 950.63 | 35,212.43 | 0 | 185.24 |
 | | minimum | 9,203.03 | 0 | 950.63 | 35,426.61 | 8,988.85 | 1,051.08 |
 | | none | 17,599.54 | 6,000.00 | 950.63 | 0 | 58,811.97 | 1,585.24 |
-| **C.** Closed Nov 28 with 10,000, due Nov 30 and not paid | full | 466.67 | 0 | 0 | 10,466.67 | 0 | 466.67 |
+| **C.** Closed Nov 28 with 10,000, due on the 31st (Nov 30) and not paid | full | 466.67 | 0 | 0 | 10,466.67 | 0 | 466.67 |
 | | minimum | 3,647.90 | 0 | 0 | 9,950.92 | 3,696.98 | 497.22 |
 | | none | 6,000.00 | 0 | 0 | 0 | 16,000.00 | 500.00 |
 

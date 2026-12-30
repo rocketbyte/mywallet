@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { route } from '../http/route';
-import { InsightsQuery } from '../types/insights.types';
+import { InsightsQuery, MonthQuery } from '../types/insights.types';
 import { InsightsController } from '../controllers/insights.controller';
 
 const router = Router();
@@ -59,5 +59,50 @@ const controller = new InsightsController();
  *         $ref: '#/components/responses/ValidationError'
  */
 route(router, 'get', '/summary', { access: 'user', query: InsightsQuery }, controller.getSummary.bind(controller));
+
+/**
+ * @openapi
+ * /insights/monthly-expenses:
+ *   get:
+ *     summary: What a month cost, with and without cards, and the interest of the cards
+ *     description: |
+ *       `expenses` is always `withoutCards.total + onCards.total` and equals the expenses of
+ *       the summary. Payments to cards are in none of them; they are in `cardPayments`.
+ *
+ *       `cardInterest` has only what no transaction shows: `charged` is certain, and
+ *       `ifUnpaid` is what the statements still to close this month would add if nothing
+ *       more is paid. `charged` is null when it is not known, before the statement entered
+ *       for every card; when that is so for some, `isPartial` is true.
+ *     tags: [Insights]
+ *     parameters:
+ *       - in: query
+ *         name: month
+ *         schema: { type: string, example: 2026-12 }
+ *         description: The current month in the tenant's timezone by default. A later one is a 400.
+ *     responses:
+ *       200:
+ *         description: The month.
+ *         content:
+ *           application/json:
+ *             schema:
+ *               type: object
+ *               properties:
+ *                 month: { type: string, example: 2026-12 }
+ *                 currency: { type: string, example: DOP }
+ *                 timezone: { type: string, example: America/Santo_Domingo }
+ *                 isCurrentMonth: { type: boolean }
+ *                 expenses: { type: number, example: 96480.25 }
+ *                 withoutCards: { type: object, example: { total: 65239.75, count: 42 } }
+ *                 onCards: { type: object, example: { total: 31240.5, count: 23, bankCharges: 0 } }
+ *                 cardInterest: { type: object, example: { charged: 420, ifUnpaid: 155, isPartial: false, items: [{ cardId: 665f1c2e8b3e4a0012345678, name: Visa, kind: ifUnpaid, amount: 155, closingDate: '2026-12-31', dueDate: '2026-12-30' }] } }
+ *                 withInterest: { type: number, example: 97055.25 }
+ *                 cardPayments: { type: object, example: { total: 15000, count: 1 } }
+ *                 everyMonth: { type: object, example: { total: 42583, posted: 39733, toCome: 2850, items: [{ merchant: Edesur, category: bills, amount: 2850, day: 5, isPosted: false }] } }
+ *                 trend: { type: array, items: { type: object, example: { month: 2026-07, withoutCards: 0, onCards: 0, charged: null } } }
+ *                 otherCurrencies: { type: array, items: { type: object, example: { currency: USD, income: 0, expenses: 100, count: 1 } } }
+ *       400:
+ *         $ref: '#/components/responses/ValidationError'
+ */
+route(router, 'get', '/monthly-expenses', { access: 'user', query: MonthQuery }, controller.getMonthlyExpenses.bind(controller));
 
 export default router;
