@@ -10,17 +10,21 @@ import { ValidationError } from '../http/errors';
 import type {
   CreateCreditCardInput,
   CreditCardDTO,
+  CreditCardsProjectionDTO,
   UpdateCreditCardInput,
 } from '../types/credit-card.types';
 import {
   cardStatus,
   costsInMonth,
+  monthCosts,
   previewPayment,
   type CardStatus,
+  type MonthCost,
   type PaymentPreview,
 } from './credit-card.calculator';
 import { lastClosingDate, startFromBalance } from './credit-card.balance';
 import type { CardActivity, CardInput } from './credit-card.cycle';
+import { PAYMENT_CHOICES, projectCard, type ProjectedChoice } from './credit-card.projection';
 
 /** Keeps the list, and the budget that reads every card, bounded. */
 const MAX_CARDS = 50;
@@ -146,6 +150,43 @@ export class CreditCardService {
     };
   }
 
+  /** What each card costs in each of the months (`YYYY-MM`), in the order given. */
+  async getCostsByMonth(wallet: WalletSettings, months: string[]): Promise<{ id: string; name: string; costs: MonthCost[] }[]> {
+    const cards = await this.findWithInputs(wallet);
+    const day = today(wallet);
+    return cards.map(({ card, input }) => ({ id: String(card._id), name: card.name, costs: monthCosts(input, months, day) }));
+  }
+
+  /** The next months of every card that owes something or has a loan left to bill. */
+  async getProjection(userId: string, months: number): Promise<CreditCardsProjectionDTO> {
+    const wallet = await walletSettings(userId);
+    const day = today(wallet);
+    const cards = (await this.findWithInputs(wallet)).flatMap(({ card, input }) => {
+      const { statement, balance, loans } = cardStatus(input, day);
+      if (balance.total <= 0 && loans.every((loan) => loan.outstanding === 0)) return [];
+      return {
+        cardId: String(card._id),
+        name: card.name,
+        statement: {
+          remaining: statement.remaining.total,
+          minimum: statement.remainingMinimum,
+          dueDate: statement.dueDate,
+          isOverdue: statement.isOverdue,
+        },
+        ...projectCard(input, months, day),
+      };
+    });
+    const [full, minimum, none] = PAYMENT_CHOICES.map((choice) => addUp(cards.map((card) => card[choice])));
+    return { asOf: day, currency: wallet.currency, months, cards, total: { full, minimum, none } };
+  }
+
+  /** The oldest first; `_id` breaks ties, so the order never changes between two reads. */
+  private async findWithInputs(wallet: WalletSettings): Promise<{ card: CreditCardInterface; input: CardInput }[]> {
+    const cards = await CreditCard.find({ userId: wallet.userId }).sort({ createdAt: 1, _id: 1 }).lean<CreditCardInterface[]>();
+    const inputs = await this.toCalculatorInputs(wallet, cards);
+    return cards.map((card, i) => ({ card, input: inputs[i] }));
+  }
+
   private async find(userId: string, id: string): Promise<CreditCardInterface | null> {
     if (!isValidObjectId(id)) return null;
     return CreditCard.findOne({ _id: id, userId }).lean<CreditCardInterface>();
@@ -234,6 +275,18 @@ export class CreditCardService {
       );
     });
   }
+}
+
+function addUp(choices: ProjectedChoice[]): CreditCardsProjectionDTO['total']['full'] {
+  const sum = (key: 'interest' | 'fees' | 'loanInterest' | 'paid' | 'owedAtEnd') =>
+    round2(choices.reduce((total, choice) => total + choice[key], 0));
+  return {
+    interest: sum('interest'),
+    fees: sum('fees'),
+    loanInterest: sum('loanInterest'),
+    paid: sum('paid'),
+    owedAtEnd: sum('owedAtEnd'),
+  };
 }
 
 type CardStart = Required<Pick<CreditCardInterface, 'statement' | 'balance'>>;

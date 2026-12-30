@@ -66,6 +66,7 @@ export const TransactionListQuery = z
     minAmount: amountLimit.optional(),
     maxAmount: amountLimit.optional(),
     creditCardId: objectId.optional(),
+    paidWith: z.enum(['card', 'other']).optional(),
     currency: currencyCode.optional(),
     source: z.enum(TRANSACTION_SOURCES).optional(),
     needsReview: queryBoolean.optional(),
