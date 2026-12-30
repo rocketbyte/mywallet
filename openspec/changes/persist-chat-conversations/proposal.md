@@ -26,4 +26,7 @@
 - Automatic database backups and a newer database version. See "Before release" in design.md.
 
 ## Cross-repo
-`mintly-app` has the matching change. **This one is deployed first**, and the app is not released until it answers in production.
+`mintly-app` has the matching change, and its app side is already built against the contract in design.md. So names, statuses and
+codes there are fixed: change one only together with the app.
+
+**This one is deployed first**, and the app is not released until it answers on the server.

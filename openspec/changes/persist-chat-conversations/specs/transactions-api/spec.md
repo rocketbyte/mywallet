@@ -15,6 +15,11 @@
 - **When** the user saves again
 - **Then** no second transaction is created
 
+#### Scenario: Dismissed on another device
+- **Given** a proposal dismissed on the phone
+- **When** the user saves it on the web, where it was still open
+- **Then** the transaction is created, and the proposal is reported as saved on both
+
 #### Scenario: Without a proposal
 - **When** two equal transactions are created without `proposalId`
 - **Then** both are stored, as today

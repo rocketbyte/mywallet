@@ -63,6 +63,16 @@ A question sent again with the same id MUST NOT appear twice. When its answer wa
 - **When** the app sends the same question again
 - **Then** the same answer arrives, no tokens are used, and the conversation has it once
 
+#### Scenario: Question with a card number
+- **Given** a question with a full card number, stored with only its last four digits
+- **When** the app sends the same question again with the same id
+- **Then** it is recognised as the same question, and not rejected
+
+#### Scenario: Try again after saving a proposal
+- **Given** an answer that was cut off after proposing an expense, and that expense already saved
+- **When** the user tries again and the assistant drafts the same expense
+- **Then** the conversation shows it once, as saved
+
 #### Scenario: Two attempts at once
 - **Given** an answer in progress
 - **When** the same question is sent again
