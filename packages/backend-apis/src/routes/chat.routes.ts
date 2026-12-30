@@ -11,9 +11,9 @@ const controller = new ChatController();
  * @openapi
  * /chat:
  *   post:
- *     summary: Stream a chat reply from Mintly
+ *     summary: Stream a chat reply from Kualtico
  *     description: |
- *       Sends a user message to the Mintly chat agent and streams the
+ *       Sends a user message to the Kualtico chat agent and streams the
  *       reply as Server-Sent Events. The agent looks up the user's data with
  *       read-only tools. It never writes: when the user reports an expense or
  *       income it sends a draft, and the client saves it with

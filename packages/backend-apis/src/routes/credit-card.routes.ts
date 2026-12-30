@@ -4,6 +4,7 @@ import { IdParams } from '../http/schemas';
 import {
   CreateCreditCardSchema,
   PaymentPreviewQuery,
+  ProjectionQuery,
   UpdateCreditCardSchema,
 } from '../types/credit-card.types';
 import { CreditCardController, rejectSensitiveCardData } from '../controllers/credit-card.controller';
@@ -221,6 +222,56 @@ route(
   '/',
   { access: 'owner', body: CreateCreditCardSchema, before: [rejectSensitiveCardData] },
   controller.createCard.bind(controller),
+);
+
+/**
+ * @openapi
+ * /credit-cards/projection:
+ *   get:
+ *     summary: What the cards add in the next months, paying in full, the minimum or nothing
+ *     description: |
+ *       Read-only. Assumes no new purchases and the same terms; loans keep billing. A
+ *       card that owes nothing and has no loans is left out. `owed` is what is owed after
+ *       each statement, without instalments still to bill. `total` adds up all the cards.
+ *     tags: [Credit cards]
+ *     parameters:
+ *       - in: query
+ *         name: months
+ *         schema: { type: integer, minimum: 1, maximum: 12, default: 12 }
+ *     responses:
+ *       200:
+ *         description: The projection. `full`, `minimum` and `none` have the same fields.
+ *         content:
+ *           application/json:
+ *             schema:
+ *               type: object
+ *               properties:
+ *                 asOf: { type: string, format: date }
+ *                 currency: { type: string, example: DOP }
+ *                 months: { type: integer, example: 12 }
+ *                 cards:
+ *                   type: array
+ *                   items:
+ *                     type: object
+ *                     example:
+ *                       cardId: 665f1c2e8b3e4a0012345678
+ *                       name: Visa Gold
+ *                       statement: { remaining: 18420, minimum: 1920, dueDate: '2027-01-12', isOverdue: false }
+ *                       none: { interest: 10800, fees: 0, loanInterest: 0, paid: 0, owedAtEnd: 29220, byMonth: [{ closingDate: '2027-01-20', interest: 900, fees: 0, loanInterest: 0, paid: 0, owed: 19320 }] }
+ *                 total:
+ *                   type: object
+ *                   example: { none: { interest: 10800, fees: 0, loanInterest: 0, paid: 0, owedAtEnd: 29220 } }
+ *       400:
+ *         $ref: '#/components/responses/ValidationError'
+ *       500:
+ *         $ref: '#/components/responses/ServerError'
+ */
+route(
+  router,
+  'get',
+  '/projection',
+  { access: 'user', query: ProjectionQuery },
+  controller.getProjection.bind(controller),
 );
 
 /**

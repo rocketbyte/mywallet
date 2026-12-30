@@ -3,6 +3,7 @@ import { CARD_NETWORKS, type CreditCardInterface } from '../../../temporal-workf
 import { round2 } from '../../../temporal-workflows/src/shared/money';
 import { MAX_AMOUNT, calendarDay } from '../http/schemas';
 import type { CardStatus } from '../services/credit-card.calculator';
+import type { CardProjection, PaymentChoice, ProjectedTotals } from '../services/credit-card.projection';
 
 const text = z.string().trim().min(1).max(60);
 const money = z.number().min(0).max(MAX_AMOUNT).transform(round2);
@@ -104,6 +105,8 @@ export const PaymentPreviewQuery = z.object({
   amount: z.coerce.number({ message: 'must be a number greater than 0' }).min(0.01).max(MAX_AMOUNT).transform(round2),
 });
 
+export const ProjectionQuery = z.object({ months: z.coerce.number().int().min(1).max(12).default(12) });
+
 export type CreateCreditCardInput = z.output<typeof CreateCreditCardSchema>;
 export type UpdateCreditCardInput = z.output<typeof UpdateCreditCardSchema>;
 
@@ -115,4 +118,17 @@ export interface CreditCardDTO extends Omit<CreateCreditCardInput, 'statement' |
   status: CardStatus;
   createdAt: Date;
   updatedAt: Date;
+}
+
+/** Read-only: the next months of the cards that owe something, without new purchases. */
+export interface CreditCardsProjectionDTO {
+  asOf: string;
+  currency: string;
+  months: number;
+  cards: (CardProjection & {
+    cardId: string;
+    name: string;
+    statement: { remaining: number; minimum: number; dueDate: string; isOverdue: boolean };
+  })[];
+  total: Record<PaymentChoice, ProjectedTotals>;
 }

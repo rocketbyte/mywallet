@@ -22,6 +22,10 @@ export class CreditCardController {
     res.json({ creditCards: await this.service.list(getDataOwnerId(req)) });
   }
 
+  async getProjection(req: Request, res: Response, { query }: { query: { months: number } }) {
+    res.json(await this.service.getProjection(getDataOwnerId(req), query.months));
+  }
+
   async getCard(req: Request, res: Response, { params }: { params: { id: string } }) {
     const creditCard = await this.service.getById(getDataOwnerId(req), params.id);
     if (!creditCard) throw new NotFoundError('Credit card');
