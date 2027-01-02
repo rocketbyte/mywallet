@@ -1,0 +1,10 @@
+{
+  "crossRepo": [
+    {
+      "repo": "../mintly-app",
+      "name": "mintly-app",
+      "changeId": "compute-fixed-expense-total-across-months",
+      "role": "producer"
+    }
+  ]
+}

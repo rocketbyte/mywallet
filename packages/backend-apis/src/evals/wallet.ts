@@ -76,7 +76,7 @@ export async function seedEvalWallet(): Promise<string> {
       annualInterestRate: 60,
       statementDay: 5,
       paymentDueDay: 25,
-      minimumPaymentShare: 36,
+      minimumPaymentShare: 1 / 36,
       statement: { closingDate: '2026-06-05', principal: 20_000, interestAndFees: 0, overduePrincipal: 0 },
       loans: [],
       createdAt: at('2026-06-06', '12'),

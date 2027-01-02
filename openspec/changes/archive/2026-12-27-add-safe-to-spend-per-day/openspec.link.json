@@ -1,0 +1,10 @@
+{
+  "crossRepo": [
+    {
+      "repo": "../mintly-app",
+      "name": "mintly-app",
+      "changeId": "add-safe-to-spend-per-day",
+      "role": "producer"
+    }
+  ]
+}
