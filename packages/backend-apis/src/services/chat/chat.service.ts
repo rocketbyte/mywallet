@@ -1,11 +1,8 @@
 import type OpenAI from 'openai';
-import { User } from '../../../../temporal-workflows/src/models';
-import { resolveLanguage } from '../../../../temporal-workflows/src/shared/alert-i18n';
 import { estimateTokens, tokensUsedToday } from '../../../../temporal-workflows/src/shared/ai-usage';
 import { addDays, monthDays, monthOf, startOfDay } from '../../../../temporal-workflows/src/shared/calendar';
 import { describeError } from '../../../../temporal-workflows/src/shared/describe-error';
 import { payableFigures } from '../../../../temporal-workflows/src/shared/figures';
-import { today, walletSettings } from '../../../../temporal-workflows/src/shared/wallet-settings';
 import { config } from '../../config/environment';
 import { ApiError } from '../../http/errors';
 import {
@@ -20,9 +17,14 @@ import {
   type ProposedTransaction,
 } from '../../types/chat.types';
 import { logger } from '../../utils/logger';
+import { assistantProfile } from '../assistant-profile';
+import { ToolInputError } from '../tools/define-tool';
+import { todayIn } from '../tools/filters';
 import { INSTRUCTIONS } from './chat.prompts';
-import { PROPOSE, TOOL_EXECUTORS, ToolInputError, toolsFor, type ToolContext } from './chat.tools';
+import { writeAnswer, type AnswerContext } from './answer';
+import { PROPOSE, TOOL_EXECUTORS, lacksComparison, readCall, toolsFor, type ChatToolContext } from './chat.tools';
 import { CheckedText, type AnswerFacts } from './checked-text';
+import { languageOf } from './language';
 import { streamModel, type ModelTurn, type ToolCall } from './model-stream';
 import { fitResult } from './tool-result';
 
@@ -45,31 +47,34 @@ export class ChatService {
   /** Rejects the message, before any model call, when the tenant used its day's tokens. */
   async assertWithinDailyLimit(userId: string): Promise<void> {
     if ((await tokensUsedToday(userId, 'chat')) < config.litellm.chatDailyTokenLimit) return;
-    const wallet = await walletSettings(userId);
-    const resetsAt = startOfDay(addDays(today(wallet), 1), wallet.timezone).toISOString();
+    const { wallet } = await assistantProfile(userId);
+    const resetsAt = startOfDay(addDays(todayIn(wallet), 1), wallet.timezone).toISOString();
     throw new ApiError(429, 'AI_DAILY_LIMIT', `You reached today's limit of the assistant. It is available again at ${resetsAt}`, {
       resetsAt,
     });
   }
 
   async *stream({ userId, message, history = [], signal }: ChatStreamRequest): AsyncGenerator<ChatStreamEvent> {
-    const [wallet, user] = await Promise.all([walletSettings(userId), User.findById(userId).select('language').lean()]);
-    const replies = REPLIES[resolveLanguage(user?.language)];
+    const { wallet, language: profileLanguage } = await assistantProfile(userId);
+    const language = languageOf(message, profileLanguage);
+    const replies = REPLIES[language];
+    const today = todayIn(wallet);
     const recent = recentTurns(history);
     const messages: OpenAI.Chat.Completions.ChatCompletionMessageParam[] = [
       { role: 'system', content: INSTRUCTIONS },
       ...recent,
-      { role: 'user', content: `[Today is ${today(wallet)}. Currency: ${wallet.currency}]\n${message}` },
+      { role: 'user', content: `[Today is ${today}. Currency: ${wallet.currency}]\n${message}` },
     ];
     const said = [...recent.filter(({ role }) => role === 'user').map(({ content }) => content), message];
-    const context: ToolContext = { wallet, userText: said.join('\n') };
+    // The chat is only for the owner of the wallet.
+    const context: ChatToolContext = { wallet, canSeeBudget: true, userText: said.join('\n') };
     const tools = toolsFor(context.userText);
-    const { year, month } = monthOf(today(wallet));
+    const { year, month } = monthOf(today);
     const { first, last } = monthDays(year, month);
     const facts: AnswerFacts = {
       results: recent.filter(({ role }) => role === 'assistant').map(({ content }) => content),
       asked: said.flatMap((text) => [text, ...payableFigures(text).flatMap(({ values }) => values)]),
-      days: [today(wallet), first, last],
+      days: [today, first, last],
     };
 
     for (let step = 0; ; step++) {
@@ -106,26 +111,31 @@ export class ChatService {
           function: { name, arguments: JSON.stringify(argumentsOf(args)) },
         })),
       });
-      let proposals = 0;
+      // One for each call, while code can write them all.
+      const answers: string[] = [];
       for (const call of asked) {
         if (signal?.aborted) return;
         const input = argumentsOf(call.arguments);
         yield { type: 'tool_call', id: call.id, name: call.name, input };
-        const { output, isError } = await runTool(call, input, context);
+        const { args, explain, about } = readCall(call.name, input);
+        const { output, isError } = await runTool(call, args, context);
         const content = fitResult(output, MAX_TOOL_RESULT_CHARS);
         const shown: unknown = JSON.parse(content);
         yield { type: 'tool_result', id: call.id, output: shown, isError };
         if (call.name === PROPOSE && !isError) {
-          proposals += 1;
+          answers.push(replies.proposed);
           yield { type: 'proposal', transaction: output as ProposedTransaction };
+        } else if (!isError && !explain && !lacksComparison(message, call.name, args)) {
+          const answer = answerOf(call.name, output, { language, today, currency: wallet.currency, about });
+          if (answer) answers.push(answer);
         }
         facts.results.push(shown);
-        facts.days.push(input);
+        facts.days.push(args);
         messages.push({ role: 'tool', tool_call_id: call.id, content });
       }
-      // A draft needs no comment from the model.
-      if (proposals === asked.length) {
-        yield { type: 'delta', text: replies.proposed };
+      if (answers.length === asked.length) {
+        const gap = text.isEmpty ? '' : '\n\n';
+        yield { type: 'delta', text: gap + [...new Set(answers)].join('\n\n') };
         yield { type: 'done', reason: 'stop' };
         return;
       }
@@ -147,7 +157,17 @@ export class ChatService {
   }
 }
 
-async function runTool(call: ToolCall, input: Record<string, unknown>, context: ToolContext) {
+/** The answer written by code. If that fails, the model words the result. */
+function answerOf(tool: string, output: unknown, context: AnswerContext): string | undefined {
+  try {
+    return writeAnswer(tool, output, context);
+  } catch (error) {
+    logger.error('Chat answer could not be written', { tool, error: describeError(error) });
+    return undefined;
+  }
+}
+
+async function runTool(call: ToolCall, input: Record<string, unknown>, context: ChatToolContext) {
   try {
     const tool = Object.hasOwn(TOOL_EXECUTORS, call.name) ? TOOL_EXECUTORS[call.name] : undefined;
     if (!tool) throw new ToolInputError('There is no such tool');

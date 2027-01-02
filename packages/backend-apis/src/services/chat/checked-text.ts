@@ -10,6 +10,8 @@ export interface AnswerFacts {
   days: unknown[];
 }
 
+const withJoinedThousands = (text: string) => text.replace(/(?<![\d.,])\d{1,3}(?: \d{3})+(?!\d)/g, (number) => number.replace(/ /g, ''));
+
 /**
  * Lets the answer through one sentence at a time, without the sentences that have a
  * figure or a date the data does not. The user may act on these, so none is left to trust.
@@ -41,7 +43,9 @@ export class CheckedText {
     const { results, asked, days } = this.facts;
     const isQuestion = sentence.includes('?');
     const facts = isQuestion ? [...results, ...asked] : results;
-    return unsuppliedFigures(sentence, facts).length === 0 && unsuppliedDates(sentence, [...facts, ...days]).length === 0;
+    // `43 900` can be one number or two. Here it is enough that one of the readings is all true.
+    const areFiguresSupplied = [sentence, withJoinedThousands(sentence)].some((text) => unsuppliedFigures(text, facts).length === 0);
+    return areFiguresSupplied && unsuppliedDates(sentence, [...facts, ...days]).length === 0;
   }
 
   private release(end: number): string {

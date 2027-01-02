@@ -1,0 +1,10 @@
+{
+  "crossRepo": [
+    {
+      "repo": "../mintly-app",
+      "name": "mintly-app",
+      "changeId": "add-spending-pace-projection",
+      "role": "producer"
+    }
+  ]
+}

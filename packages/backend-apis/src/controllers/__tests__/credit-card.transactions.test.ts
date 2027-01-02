@@ -79,16 +79,19 @@ test('the assistant neither sums card payments nor calls them expenses', async (
   await createTx({ creditCardId: card.id, cardRole: 'payment' });
   await createTx({ creditCardId: card.id, cardRole: 'payment', transactionType: 'credit' });
   const range = { startDate: '2026-06-01', endDate: '2026-06-30' };
-  const context = { wallet: { userId: ALICE, currency: 'USD', timezone: 'UTC' }, userText: '' };
+  const context = { wallet: { userId: ALICE, currency: 'USD', timezone: 'UTC' }, canSeeBudget: true, userText: '' };
 
-  const summary: any = await TOOL_EXECUTORS.get_spending_summary(context, range);
-  assert.equal(summary.expenses, 100);
-  const expenses: any = await TOOL_EXECUTORS.query_transactions(context, { ...range, type: 'expense' });
+  const summary: any = await TOOL_EXECUTORS.analyze_transactions(context, range);
+  assert.equal(summary.total.sum, 100);
+  const expenses: any = await TOOL_EXECUTORS.find_transactions(context, { ...range, type: 'expense' });
   assert.equal(expenses.transactions.length, 1);
-  const income: any = await TOOL_EXECUTORS.query_transactions(context, { ...range, type: 'income' });
-  assert.deepEqual(income, { noData: true });
-  const all: any = await TOOL_EXECUTORS.query_transactions(context, range);
-  assert.deepEqual(all.transactions.map((t: any) => t.type).sort(), ['card_payment', 'card_payment', 'expense']);
+  const income: any = await TOOL_EXECUTORS.find_transactions(context, { ...range, type: 'income' });
+  assert.equal(income.noData, true);
+  const all: any = await TOOL_EXECUTORS.find_transactions(context, range);
+  assert.deepEqual(all.transactions.map((t: any) => t.type), ['expense']);
+  assert.deepEqual([all.transactionCount, all.cardPaymentCount], [1, 2]);
+  const payments: any = await TOOL_EXECUTORS.find_transactions(context, { ...range, type: 'card_payment' });
+  assert.equal(payments.transactionCount, 2);
 });
 
 test('clearing the card also clears the payment mark; other edits keep both', async () => {

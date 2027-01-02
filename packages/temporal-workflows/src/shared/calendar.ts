@@ -70,6 +70,11 @@ export function dayOf(instant: Date | string, timezone: string): Day {
   return toDay(clockAt(new Date(instant), timezone));
 }
 
+/** What a clock in the timezone shows at the instant, as `HH:mm`. */
+export function timeOf(instant: Date, timezone: string): string {
+  return clockAt(instant, timezone).toISOString().slice(11, 16);
+}
+
 /** The first instant of the day in the timezone. */
 export function startOfDay(day: Day, timezone: string): Date {
   return instantOf(new Date(`${day}T00:00:00Z`), timezone);

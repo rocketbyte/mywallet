@@ -1,0 +1,10 @@
+{
+  "crossRepo": [
+    {
+      "repo": "../mintly-app",
+      "name": "mintly-app",
+      "changeId": "add-fixed-expense-tagging",
+      "role": "producer"
+    }
+  ]
+}
