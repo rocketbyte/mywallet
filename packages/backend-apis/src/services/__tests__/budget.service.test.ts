@@ -187,7 +187,7 @@ test('a member with hidden budget values gets neither balance nor its basis', as
   assert.equal(masked.balanceBasis, null);
 });
 
-const chatContext = (currency: string) => ({ wallet: { userId: TENANT_USER, currency, timezone: 'UTC' }, userText: '' });
+const chatContext = (currency: string) => ({ wallet: { userId: TENANT_USER, currency, timezone: 'UTC' }, canSeeBudget: true, userText: '' });
 
 test('the chat budget tool returns the same figures as the budget endpoint', async () => {
   await seedBudget(PREV_YEAR, PREV_MONTH, { Food: 1000 });

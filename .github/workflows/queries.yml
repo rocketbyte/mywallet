@@ -1,0 +1,33 @@
+name: Queries
+
+# The figures of the assistant on the version of MongoDB the chart installs, and on the
+# one used in development: a query can work on one and fail on the other.
+on:
+  pull_request:
+  push:
+    branches: [main, dev]
+
+permissions:
+  contents: read
+
+jobs:
+  queries:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        mongo: ['4.4.18', '7.0']
+    services:
+      mongo:
+        image: mongo:${{ matrix.mongo }}
+        ports: ['27017:27017']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      # There is no lock file in the repository, so npm ci cannot run.
+      - run: npm install --ignore-scripts --no-audit --no-fund
+      - run: npx tsx --test packages/backend-apis/src/queries/__tests__/transaction-queries.test.ts
+        env:
+          TEST_MONGODB_URI: mongodb://127.0.0.1:27017

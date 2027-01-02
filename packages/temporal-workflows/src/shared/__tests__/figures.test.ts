@@ -7,7 +7,7 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { currencyOf, hasAmount, mentionsAmount, unsuppliedDates, unsuppliedFigures } from '../figures';
+import { currencyOf, figuresIn, hasAmount, mentionsAmount, unsuppliedDates, unsuppliedFigures } from '../figures';
 
 test('an amount is recognized by its currency, its notation or the word before it', () => {
   const withAmount = [
@@ -92,4 +92,15 @@ test('the currency written beside an amount is known, and a dollar wallet keeps 
   assert.equal(currencyOf('Pagué 20 euros y 300 pesos', 300, 'DOP'), undefined);
   assert.equal(currencyOf('Spent CHF 45', 45, 'USD'), 'CHF');
   assert.equal(currencyOf('Gasté 1,250.50 en Bravo ayer', 1250.5, 'DOP'), undefined);
+});
+
+test('thousands apart with a space that does not break the line are one number', () => {
+  const facts = { sum: 43_900, average: 5_312.5, count: 40 };
+  for (const text of ['You spent 43\u202f900\u202fDOP.', 'Gastaste 43\u00a0900 DOP.', 'Promedio: 5\u202f312,5\u202fDOP.', 'RD$5\u2009312.50']) {
+    assert.deepEqual(unsuppliedFigures(text, facts), [], JSON.stringify(text));
+  }
+  assert.equal(unsuppliedFigures('You spent 44\u202f900\u202fDOP.', facts).length, 1, 'a wrong one is still found');
+  assert.deepEqual(figuresIn('1\u202f250\u202f000,75 DOP').map(({ values }) => values), [[1_250_000.75]]);
+  assert.deepEqual(figuresIn('June\u202f15 and 2026\u202f400').map(({ values }) => values[0]), [15, 2026, 400]);
+  assert.deepEqual(figuresIn('12 400').map(({ values }) => values[0]), [12, 400], 'a plain space can part two numbers');
 });
