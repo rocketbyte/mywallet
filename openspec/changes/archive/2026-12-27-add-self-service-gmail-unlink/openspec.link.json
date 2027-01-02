@@ -1,0 +1,10 @@
+{
+  "crossRepo": [
+    {
+      "repo": "../mintly-app",
+      "name": "mintly-app",
+      "changeId": "add-gmail-disconnect-button",
+      "role": "producer"
+    }
+  ]
+}

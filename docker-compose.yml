@@ -97,7 +97,7 @@ services:
       - CLOUDFLARE_API_BASE=${CLOUDFLARE_API_BASE}
       - LITELLM_DATABASE_URL=${LITELLM_DATABASE_URL}
       # - OPENAI_API_KEY=${OPENAI_API_KEY}
-      # - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY}
+      - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-}
       # - GROQ_API_KEY=${GROQ_API_KEY}
     command: [ "--config", "/app/config.yaml", "--port", "4000", "--num_workers", "1" ]
     networks:

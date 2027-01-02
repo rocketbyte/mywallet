@@ -1,0 +1,12 @@
+{
+  "crossRepo": [
+    {
+      "repo": "../mintly-app",
+      "name": "mintly-app",
+      "changeId": "tighten-transaction-dedup-window",
+      "role": "consumer",
+      "impacted": false,
+      "note": "Backend-only dedup logic. Frontend renders existing transactions unchanged; recorded for traceability only."
+    }
+  ]
+}

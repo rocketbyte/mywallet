@@ -1,0 +1,10 @@
+{
+  "crossRepo": [
+    {
+      "repo": "../mintly-app",
+      "name": "mintly-app",
+      "changeId": "accurate-dashboard-category-breakdown",
+      "role": "consumer"
+    }
+  ]
+}

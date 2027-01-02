@@ -1,0 +1,10 @@
+{
+  "crossRepo": [
+    {
+      "repo": "../mintly-app",
+      "name": "mintly-app",
+      "changeId": "show-fixed-pending-in-info",
+      "role": "producer"
+    }
+  ]
+}

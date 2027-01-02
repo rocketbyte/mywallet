@@ -76,7 +76,10 @@ async function say(message: string, history?: Question['history'], user = owner)
   return { status, events, text: events.filter((e) => e.type === 'delta').map((e) => e.text).join(''), body };
 }
 
-test('the question set scores at least as before with at least 30% fewer input tokens', async () => {
+/** One call carries the instructions, the tools and the question. Only an explanation takes two. */
+const MAX_TOKENS_A_QUESTION = 1_250;
+
+test('the question set scores at least as before, within the tokens for a question', async () => {
   reply = recorded;
   const results = await runAssistant({
     ask: (request) => chat.stream(request),
@@ -88,13 +91,16 @@ test('the question set scores at least as before with at least 30% fewer input t
   assert.deepEqual(results.filter(({ problems }) => problems.length > 0), []);
   const { score, tokensIn } = summarize(results);
   assert.ok(score >= baseline.score);
-  assert.ok(tokensIn <= baseline.tokensIn * 0.7, `${tokensIn} tokens, against ${baseline.tokensIn}`);
+  const average = tokensIn / QUESTIONS.length;
+  assert.ok(average <= MAX_TOKENS_A_QUESTION, `${average} tokens a question`);
+  const explained = QUESTIONS.filter(({ recorded: { calls } }) => calls.some(({ arguments: args }) => args.explain)).length;
   const usage = await AiUsage.findOne({ userId: owner, feature: 'chat' }).lean();
+  assert.equal(usage?.calls, QUESTIONS.length + explained, 'figures take one call');
   assert.equal(usage?.tokensIn, tokensIn, 'every call was recorded');
   assert.equal(usage?.day, '2026-06-15');
 });
 
-test('instructions and tools take at most 1,200 tokens and do not change between messages', async () => {
+test('instructions and tools take at most 1,150 tokens and do not change between messages', async () => {
   reply = recorded;
   await say(QUESTIONS[0].message);
   await say(QUESTIONS[1].message);
@@ -105,7 +111,7 @@ test('instructions and tools take at most 1,200 tokens and do not change between
   const { messages, tools } = model.requests.at(-1)!;
   assert.equal(tools?.length, 6);
   const tokens = JSON.stringify([messages[0], tools]).length / 4;
-  assert.ok(tokens <= 1_200, `${tokens}`);
+  assert.ok(tokens <= 1_150, `${tokens}`);
 });
 
 test('reporting an expense sends a draft that the API accepts, and stores nothing', async () => {
@@ -156,7 +162,7 @@ test('a sentence with a figure no tool returned is not shown', async () => {
   reply = (request) =>
     resultsIn(request)
       ? { text: 'You spent RD$43,900.00 this month. That is RD$1,463 a day. Well done!' }
-      : { calls: [{ name: 'get_insights', arguments: {} }] };
+      : { calls: [{ name: 'get_insights', arguments: { explain: true } }] };
   assert.equal((await say('How am I doing?')).text, 'You spent RD$43,900.00 this month. Well done!');
   reply = () => ({ text: 'Gastaste RD$7,777.' });
   assert.match((await say('¿Cuánto gasté?')).text, /No encontré eso en tus datos/);
@@ -170,7 +176,7 @@ test('without data the lookup says so and has no figures', async () => {
 
 test('after 3 rounds of lookups the model must answer', async () => {
   reply = ({ tool_choice }) =>
-    tool_choice === 'none' ? { text: 'Listo.' } : { calls: [{ name: 'get_budget', arguments: {} }] };
+    tool_choice === 'none' ? { text: 'Listo.' } : { calls: [{ name: 'get_budget', arguments: { explain: true } }] };
   const { events, text } = await say('hola');
   assert.equal(model.requests.length, 4);
   assert.equal(events.filter((e) => e.type === 'tool_call').length, 3);
@@ -186,11 +192,11 @@ test('a long result reaches the model as whole rows, with how many were left out
   await Transaction.insertMany(rows);
   const range = { startDate: '2026-02-01', endDate: '2026-02-28' };
   for (const call of [
-    { name: 'query_transactions', arguments: { ...range, limit: 20 }, list: 'transactions' },
-    { name: 'get_spending_summary', arguments: { ...range, groupBy: 'merchant' }, list: 'groups' },
+    { name: 'find_transactions', arguments: { ...range, limit: 20 }, list: 'transactions' },
+    { name: 'analyze_transactions', arguments: { ...range, groupBy: ['merchant'], measures: ['sum', 'count', 'average', 'min', 'max'], limit: 50 }, list: 'groups' },
   ]) {
     model.requests.length = 0;
-    reply = (request) => (resultsIn(request) ? { text: 'ok' } : { calls: [call] });
+    reply = (request) => (resultsIn(request) ? { text: 'ok' } : { calls: [{ ...call, arguments: { ...call.arguments, explain: true } }] });
     await say('lista');
     const content = model.requests[1].messages.at(-1)!.content!;
     assert.ok(content.length <= 4_000);
@@ -260,7 +266,8 @@ test('a tool the model makes up, or arguments that are not valid, do not end the
     { name: 'delete_everything', arguments: {} },
     { name: 'constructor', arguments: {} },
     { name: 'get_insights', arguments: { startDate: 'mayo' } },
-    { name: 'query_transactions', arguments: { category: 'casino' } },
+    { name: 'find_transactions', arguments: { categories: ['casino'] } },
+    { name: 'analyze_transactions', arguments: { card: 'Visa' } },
   ]) {
     reply = (request) => (resultsIn(request) ? { text: 'No pude.' } : { calls: [call] });
     const { events, text } = await say('hola');
@@ -271,10 +278,39 @@ test('a tool the model makes up, or arguments that are not valid, do not end the
 
 test('the tenant is always the caller’s, whatever the model sends', async () => {
   const other = String(new mongoose.Types.ObjectId());
-  reply = (request) =>
-    resultsIn(request) ? { text: 'ok' } : { calls: [{ name: 'query_transactions', arguments: { userId: owner } }] };
-  const { events } = await say('hola', undefined, other);
-  assert.deepEqual(events.find((e) => e.type === 'tool_result').output, { noData: true });
+  for (const name of ['find_transactions', 'analyze_transactions']) {
+    const resultOf = async (args: object) => {
+      reply = (request) => (resultsIn(request) ? { text: 'ok' } : { calls: [{ name, arguments: args }] });
+      return (await say('hola', undefined, other)).events.find((e) => e.type === 'tool_result');
+    };
+    assert.equal((await resultOf({})).output.noData, true);
+    const asked = await resultOf({ userId: owner });
+    assert.equal(asked.isError, true, 'asking for another tenant is refused');
+    assert.doesNotMatch(JSON.stringify(asked), /Bravo|Uber|DOP/);
+  }
+});
+
+test('the 4th transaction of a day, and how many there were', async () => {
+  const at = (time: string) => new Date(`2025-12-15T${time}:00-04:00`);
+  const rows = [['08:10', 'Cafe Uno'], ['09:00', 'Uber'], ['18:45', 'Bravo'], ['12:30', 'La Cassina'], ['21:00', 'Netflix']].map(([time, merchant], i) => ({
+    userId: owner, emailId: `day-${i}`, transactionDate: at(time), timeSource: 'stated', merchant, amount: 100 + i, currency: 'DOP', category: 'food', transactionType: 'debit',
+  }));
+  const payment = { ...rows[0], emailId: 'day-payment', merchant: 'Pago tarjeta', cardRole: 'payment' };
+  await Transaction.collection.insertMany([...rows, payment] as any[]);
+  const day = { startDate: '2025-12-15', endDate: '2025-12-15' };
+
+  const ask = async (message: string, call: { name: string; arguments: object }, text: string) => {
+    reply = (request) => (resultsIn(request) ? { text } : { calls: [{ ...call, arguments: { ...call.arguments, explain: true } }] });
+    const { events, text: answer } = await say(message);
+    return { output: events.find((e) => e.type === 'tool_result').output, answer };
+  };
+  const sentence = 'Fue en Bravo, por RD$102, a las 18:45.';
+  const fourth = await ask('¿Cuál fue la transacción número 4 del 15 de diciembre?', { name: 'find_transactions', arguments: { ...day, sort: 'date', position: 4 } }, sentence);
+  assert.equal(fourth.answer, sentence, 'the time of the transaction is a known figure');
+  assert.deepEqual(fourth.output.transactions.map((t: any) => [t.merchant, t.amount, t.time]), [['Bravo', 102, '18:45']]);
+  const count = await ask('¿Cuántas transacciones hice ese día?', { name: 'analyze_transactions', arguments: { ...day, measures: ['count'] } }, 'Hiciste 5 transacciones y 1 pago de tarjeta.');
+  assert.deepEqual([count.output.total.count, count.output.cardPaymentCount], [5, 1]);
+  await Transaction.deleteMany({ emailId: /^day-/ });
 });
 
 test('a failure of the provider is one safe error, and its call is counted', async () => {
@@ -313,11 +349,68 @@ test('a number of days in a question is not an amount to propose', async () => {
 
 test('an answer does not confirm a figure only the user wrote, nor give a date of its own', async () => {
   const answer = async (message: string, text: string) => {
-    reply = (request) => (resultsIn(request) ? { text } : { calls: [{ name: 'get_insights', arguments: {} }] });
+    reply = (request) => (resultsIn(request) ? { text } : { calls: [{ name: 'get_insights', arguments: { explain: true } }] });
     return (await say(message)).text;
   };
   assert.doesNotMatch(await answer('¿Gasté 5000 en comida?', 'Sí, gastaste RD$5,000.'), /5,000/);
   assert.match(await answer('Gasté 5000', '¿En qué gastaste los RD$5,000?'), /5,000/);
   assert.doesNotMatch(await answer('When is my card due?', 'Your card is due on March 9.'), /March/);
   assert.match(await answer('How am I doing?', 'You spent RD$43,900 between June 1 and June 15.'), /June 15/);
+});
+
+test('code writes the answer in the language of the message, with one call', async () => {
+  const spent = { name: 'analyze_transactions', arguments: { merchant: 'Uber', startDate: '2026-05-01', endDate: '2026-05-31' } };
+  reply = () => ({ calls: [spent] });
+  assert.equal(
+    (await say('How much did I spend on Uber in May?')).text,
+    'In May 2026 you spent **RD$1,500.00** in 5 expenses (Uber). Average RD$300.00.',
+  );
+  assert.equal(
+    (await say('¿Cuánto gasté en Uber en mayo?')).text,
+    'En mayo de 2026 gastaste **RD$1,500.00** en 5 gastos (Uber). Promedio RD$300.00.',
+  );
+  assert.equal(model.requests.length, 2);
+});
+
+test('two questions in one message get both answers', async () => {
+  const month = (categories: string[]) => ({ name: 'analyze_transactions', arguments: { categories, startDate: '2026-06-01', endDate: '2026-06-15' } });
+  reply = () => ({ calls: [month(['groceries']), month(['transport'])] });
+  const { text } = await say('How much on groceries, and on transport, this month?');
+  assert.match(text, /12,500\.00[\s\S]+\n\n[\s\S]+1,600\.00/);
+  assert.equal(model.requests.length, 1);
+});
+
+test('a call that is refused goes back to the model, which corrects it and code answers', async () => {
+  reply = (request) => ({ calls: [{ name: 'analyze_transactions', arguments: resultsIn(request) ? { merchant: 'Bravo' } : { card: 'Visa' } }] });
+  assert.match((await say('How much at Bravo?')).text, /42,500\.00/);
+  assert.equal(model.requests.length, 2);
+});
+
+test('a comparison is not answered with one of its two periods', async () => {
+  const june = { startDate: '2026-06-01', endDate: '2026-06-15' };
+  const may = { startDate: '2026-05-01', endDate: '2026-05-15' };
+  reply = (request) =>
+    resultsIn(request) === 2
+      ? { text: 'Sí: RD$43,900, contra RD$33,400.' }
+      : { calls: [{ name: 'analyze_transactions', arguments: resultsIn(request) ? may : june }] };
+  for (const message of ['¿Gasté más este mes que el pasado?', 'Did I spend more than last month?', 'compárame junio y mayo']) {
+    assert.equal((await say(message)).text, 'Sí: RD$43,900, contra RD$33,400.', message);
+  }
+  model.requests.length = 0;
+  reply = () => ({ calls: [{ name: 'analyze_transactions', arguments: { ...june, compareTo: 'previous_period' } }] });
+  assert.match((await say('Did I spend more than last month?')).text, /33,400\.00\. Now it is \*\*RD\$10,500\.00 more\*\*/);
+  reply = () => ({ calls: [{ name: 'analyze_transactions', arguments: june }] });
+  assert.match((await say('¿Qué fue lo que más gasté?')).text, /43,900/, 'not a comparison');
+  assert.equal(model.requests.length, 2);
+});
+
+test('an explanation may part its thousands with a space, but not change them', async () => {
+  const answer = async (text: string) => {
+    reply = (request) => (resultsIn(request) ? { text } : { calls: [{ name: 'get_insights', arguments: { explain: true } }] });
+    return (await say('¿Por qué gasté más?')).text;
+  };
+  const right = 'Gastaste 43 900 DOP, y de eso 25 000 DOP en vivienda.';
+  assert.equal(await answer(right), right);
+  assert.doesNotMatch(await answer('Gastaste 44 900 DOP en junio.'), /44/);
+  assert.doesNotMatch(await answer('Gastaste 43 900 DOP, y 9 999 DOP en viajes.'), /43/);
 });

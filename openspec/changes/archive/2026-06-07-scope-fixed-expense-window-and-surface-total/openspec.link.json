@@ -1,0 +1,10 @@
+{
+  "crossRepo": [
+    {
+      "repo": "../mintly-app",
+      "name": "mintly-app",
+      "changeId": "scope-fixed-expense-window-and-surface-total",
+      "role": "producer"
+    }
+  ]
+}

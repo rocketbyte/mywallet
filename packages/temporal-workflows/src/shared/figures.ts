@@ -56,12 +56,15 @@ function kindOf(raw: string, before: string, after: string): Figure['kind'] {
   return AMOUNT_WORD_BEFORE.test(before) ? 'money' : 'plain';
 }
 
+/** `43 900` with a space that does not break the line is one number. With a plain space it can be two. */
+const NUMBER = /\d{1,3}(?:[\u00a0\u2007\u2009\u202f]\d{3})+(?!\d)(?:[.,]\d{1,2}(?!\d))?|\d(?:[\d.,]*\d)?/g;
+
 export function figuresIn(text: string): Figure[] {
   const figures: Figure[] = [];
-  for (const match of text.matchAll(/\d(?:[\d.,]*\d)?/g)) {
-    const [raw] = match;
+  for (const match of text.matchAll(NUMBER)) {
+    const raw = match[0].replace(/\s/g, '');
     const start = match.index;
-    let end = start + raw.length;
+    let end = start + match[0].length;
     let values = valuesOf(raw);
     if (values.length === 0) continue;
     // `2 mil` and `1.5k` are 2,000 and 1,500.
@@ -146,7 +149,7 @@ const isBareAmount = (value: number) => value > 31 && !(Number.isInteger(value) 
 type SuppliedFigure = Pick<Figure, 'kind'> & { value: number };
 
 const PERCENT_KEY = /pct|percent|rate/i;
-const COUNT_KEY = /days|count$|^(?:year|month|day|limit|leftOut)$|version$/i;
+const COUNT_KEY = /days|count$|^(?:year|month|day|limit|leftOut|position)$|version$/i;
 
 /** Every figure of the facts, with what it is: a day of a date is not an amount. */
 function suppliedFigures(facts: unknown, key = ''): SuppliedFigure[] {

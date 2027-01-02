@@ -1,0 +1,10 @@
+{
+  "crossRepo": [
+    {
+      "repo": "../mintly-app",
+      "name": "mintly-app",
+      "changeId": "add-monthly-recurring-transaction-copy",
+      "role": "producer"
+    }
+  ]
+}
